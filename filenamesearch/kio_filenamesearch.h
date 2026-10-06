@@ -70,6 +70,24 @@
  *
  * "syntax=phrase" and "syntax=regex" also work for the external search, "syntax=wordlist"
  * does not.
+ *
+ * ?matchCase=[1|0]
+ *
+ * When "matchCase" query is "1" the search is case-sensitive.
+ * Default is case-insensitive if parameter is missing.
+ *
+ * ?matchWord=[1|0]
+ *
+ * The "matchWord" query is used to match a word separated by space or "_" by "1".
+ * Default is "0" if parameter is missing. This can be used with "syntax=phrase"
+ * to match only words whereas "syntax=phrase" alone will also match substrings
+ * e.g. 'tutor' will be matched in 'tutorial'.
+ *
+ * ?matchMode=[and|or]
+ *
+ * Query "matchMode" sets the match mode AND or OR. If omitted the match mode is AND.
+ * Systax must be specified as 'syntax=wordlist' for OR mode to work since 'regex'
+ * will tread the words as a single string literal.
  */
 
 namespace FileNameSearch
@@ -94,7 +112,9 @@ private:
         IncludeHiddenFiles = 0x10,
         IncludeHiddenFolders = 0x20,
         IncludeHidden = 0x30, // IncludeHiddenFiles | IncludeHiddenFolders
-        CaseSensitive = 0x40, // For future use
+        CaseSensitive = 0x40,
+        MatchWord = 0x80,
+        MatchOr = 0x100
     };
 
     Q_DECLARE_FLAGS(SearchOptions, SearchOption)
@@ -124,7 +144,7 @@ private:
                    std::queue<QUrl> &pendingDirs);
     bool match(const KIO::UDSEntry &entry, QHash<QRegularExpression, int> regexHash, const SearchOptions options);
 
-    QStringList splitWordList(const QString pattern);
+    QStringList splitWordList(const QString pattern, bool escape);
     QString escapeApostrophes(const QString pattern);
 
     SearchOptions parseSearchOptions(const QString optionContent, const QString optionHidden, const SearchOption defaultOptions);
@@ -137,7 +157,7 @@ private:
      * @brief Searches the directory using external tools if available.
      * @return ERR_UNSUPPORTED_ACTION if the external tool is not available. Otherwise, the result of the search.
      */
-    KIO::WorkerResult searchDirWithExternalTool(const QUrl &dirUrl, const QRegularExpression &regex);
+    KIO::WorkerResult searchDirWithExternalTool(const QUrl &dirUrl, const QString pattern, const QString options, const char sep);
 
 #endif // !defined(Q_OS_WIN32)
 };

@@ -60,6 +60,15 @@ private Q_SLOTS:
     void hiddenFilesAndFolders_data();
     void hiddenFilesAndFolders();
 
+    void optionMatchCase_data();
+    void optionMatchCase();
+
+    void optionMatchWord_data();
+    void optionMatchWord();
+
+    void optionMatchOr_data();
+    void optionMatchOr();
+
     void cleanupTestCase();
 
 private:
@@ -136,6 +145,9 @@ QByteArrayList FilenameSearchTest::doSearchQuery(QUrl url, KIO::ListJob::ListFla
     });
 
     listJob->exec();
+
+    qDebug() << "SEARCH URL:" << url.toString();
+    qDebug() << "ACTUAL RESULTS:" << results;
 
     std::sort(results.begin(), results.end());
     return results;
@@ -631,6 +643,103 @@ void FilenameSearchTest::hiddenFilesAndFolders()
     const QString path = QFINDTESTDATA("data/hiddenFilesAndFolders");
     QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), KIO::ListJob::ListFlag::IncludeHidden);
 
+    QCOMPARE(results, expectedFiles);
+}
+
+// --- MatchCase Test ---
+void FilenameSearchTest::optionMatchCase_data()
+{
+    addColumns(); // searchOptions, searchString, expectedFiles
+
+    // Filename tests
+    addRow("Case Insensitive (Default)",
+           QByteArrayLiteral("matchCase=0"),
+           QByteArrayLiteral("RABBIT"),
+           {QByteArrayLiteral("Rabbit.TXT"), QByteArrayLiteral("rabbit.txt")});
+    addRow("Case Sensitive Match", QByteArrayLiteral("matchCase=1"), QByteArrayLiteral("Rabbit"), {QByteArrayLiteral("Rabbit.TXT")});
+    addRow("Case Sensitive Miss", QByteArrayLiteral("matchCase=1"), QByteArrayLiteral("RABBIT"), {});
+
+    // Content tests
+    addRow("Content Case Sensitive Match",
+           QByteArrayLiteral("checkContent=yes&matchCase=1"),
+           QByteArrayLiteral("Wonderland"),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("Content Case Sensitive Miss", QByteArrayLiteral("checkContent=yes&matchCase=1"), QByteArrayLiteral("WONDERLAND"), {});
+}
+
+void FilenameSearchTest::optionMatchCase()
+{
+    QFETCH(QByteArray, searchOptions);
+    QFETCH(QByteArray, searchString);
+    QFETCH(QByteArrayList, expectedFiles);
+
+    const QString path = QFINDTESTDATA("data/stringMatch");
+    QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), {});
+    QCOMPARE(results, expectedFiles);
+}
+
+void FilenameSearchTest::optionMatchWord_data()
+{
+    addColumns();
+
+    // Filename tests
+    // Partial substring match vs Exact word match
+    addRow("Match Substring (Default)", QByteArrayLiteral("matchWord=0"), QByteArrayLiteral("ali"), {QByteArrayLiteral("alice.txt")});
+    addRow("Match Word Miss (Substring Only)", QByteArrayLiteral("matchWord=1"), QByteArrayLiteral("ali"), {});
+    addRow("Match Word Hit (Full Word)", QByteArrayLiteral("matchWord=1"), QByteArrayLiteral("alice"), {QByteArrayLiteral("alice.txt")});
+
+    // Content tests
+    addRow("Content Match Word Substring Miss", QByteArrayLiteral("checkContent=yes&matchWord=1"), QByteArrayLiteral("Wonder"), {});
+    addRow("Content Match Word Full Word Hit",
+           QByteArrayLiteral("checkContent=yes&matchWord=1"),
+           QByteArrayLiteral("Wonderland"),
+           {QByteArrayLiteral("alice.txt")});
+}
+
+void FilenameSearchTest::optionMatchWord()
+{
+    QFETCH(QByteArray, searchOptions);
+    QFETCH(QByteArray, searchString);
+    QFETCH(QByteArrayList, expectedFiles);
+
+    const QString path = QFINDTESTDATA("data/stringMatch");
+    QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), {});
+
+    QCOMPARE(results, expectedFiles);
+}
+
+// --- MatchOr Test ---
+void FilenameSearchTest::optionMatchOr_data()
+{
+    addColumns();
+
+    // Filename tests
+    addRow("AND Mode (Default) - Requires Both", QByteArrayLiteral("matchMode=and"), QByteArrayLiteral("alice rabbit"), {});
+    // Syntax wordlist must be specified since if not it will fall-back to regex which won't work with OR mode.
+    addRow("OR Mode - Matches Either",
+           QByteArrayLiteral("syntax=wordList&matchMode=or"),
+           QByteArrayLiteral("alice rabbit"),
+           {QByteArrayLiteral("Rabbit.TXT"), QByteArrayLiteral("alice.txt"), QByteArrayLiteral("rabbit.txt")});
+
+    // Content & Cross (Filename + Content) tests
+    addRow("Content OR Mode - Matches Either Content Word",
+           QByteArrayLiteral("syntax=wordList&checkContent=yes&matchMode=or"),
+           QByteArrayLiteral("Cheshire Walrus"),
+           {QByteArrayLiteral("walrus.txt")});
+    addRow("Cross OR Mode - Matches Filename OR Content",
+           QByteArrayLiteral("syntax=wordList&checkContent=yes&matchMode=or"),
+           QByteArrayLiteral("alice Walrus"),
+           {QByteArrayLiteral("alice.txt"), QByteArrayLiteral("walrus.txt")});
+}
+
+void FilenameSearchTest::optionMatchOr()
+{
+    QFETCH(QByteArray, searchOptions);
+    QFETCH(QByteArray, searchString);
+    QFETCH(QByteArrayList, expectedFiles);
+
+    const QString path = QFINDTESTDATA("data/stringMatch");
+    QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), {});
     QCOMPARE(results, expectedFiles);
 }
 

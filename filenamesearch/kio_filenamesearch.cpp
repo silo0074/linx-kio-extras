@@ -6,7 +6,6 @@
  */
 
 #include "kio_filenamesearch.h"
-#include "kio_filenamesearch_p.h"
 #include "udsentry_compat.h"
 
 #include "kio_filenamesearch_debug.h"
@@ -229,27 +228,29 @@ FileNameSearchProtocol::SearchSrcs FileNameSearchProtocol::parseSearchSrc(const 
 //  Potentially possible to use a single match with regex lookaheads here, as in (?=.*two)(?=.*one),
 //  but the need to look in the filename and the content causes too much trouble.
 
-static bool filenameContainsPattern(const KIO::UDSEntry &entry, QHash<QRegularExpression, int> &regexHash)
+static bool filenameContainsPattern(const KIO::UDSEntry &entry, QHash<QRegularExpression, int> &regexHash, bool isOrMode)
 {
     QHash<QRegularExpression, int>::const_iterator i;
+    bool matchedAny = false;
     bool matchedEverything = true;
 
     for (i = regexHash.constBegin(); i != regexHash.constEnd(); ++i) {
         if (regexHash.value(i.key()) == 0) {
             if (i.key().match(entry.stringValue(KIO::UDSEntry::UDS_NAME)).hasMatch()) {
                 regexHash[i.key()]++;
+                matchedAny = true;
             } else {
                 matchedEverything = false;
             }
         }
     }
 
-    return matchedEverything;
+    return isOrMode ? matchedAny : matchedEverything;
 }
 
-static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, int> &regexHash)
+static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, int> &regexHash, bool isOrMode)
 {
-    auto fileContainsPattern = [&regexHash](const QString &path) {
+    auto fileContainsPattern = [&regexHash, isOrMode](const QString &path) {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
             return false;
@@ -259,6 +260,7 @@ static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, in
         QTextStream in(&file);
         QString line;
         bool matchedEverything = false;
+        bool matchedAny = false;
 
         //  Need to concatenate lines to support multiline phrase searches.
         //  Just search across line boundaries, not paragraph boundaries.
@@ -277,19 +279,28 @@ static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, in
                 if (regexHash.value(regex.key()) == 0) {
                     if (regex.key().match(line).hasMatch()) {
                         regexHash[regex.key()]++;
+                        matchedAny = true;
                     } else {
                         matchedEverything = false;
                     }
                 }
             }
-            if (matchedEverything) {
-                break;
+
+            // OR mode and at least one word was found.
+            if (isOrMode && matchedAny) {
+                return true;
             }
+
+            // AND mode and all words have been found.
+            if (!isOrMode && matchedEverything) {
+                return true;
+            }
+
             line = line2;
             line.append(QLatin1Char('\n'));
         }
 
-        return matchedEverything;
+        return isOrMode ? matchedAny : matchedEverything; // In AND mode, check if all regexes were hit across all lines
     };
 
     if (url.isLocalFile()) {
@@ -311,9 +322,13 @@ static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, in
 
 bool FileNameSearchProtocol::match(const KIO::UDSEntry &entry, QHash<QRegularExpression, int> regexHash, const SearchOptions options)
 {
-    bool matchedEverything = filenameContainsPattern(entry, regexHash);
+    // Use OR mode search if flag set, if not use AND (default)
+    const bool isOrMode = options.testFlag(SearchOption::MatchOr);
+    // Search in filename
+    bool matchedAny = filenameContainsPattern(entry, regexHash, isOrMode);
 
-    if (options.testFlag(SearchOption::SearchContent) && !matchedEverything) {
+    // If filename didn't satisfy all/any terms, fallback to content search if requested
+    if (options.testFlag(SearchOption::SearchContent) && !matchedAny) {
         const QUrl entryUrl(entry.stringValue(KIO::UDSEntry::UDS_URL));
 
         //  Don't want to content search /dev, /proc and /sys, don't even try to
@@ -335,11 +350,11 @@ bool FileNameSearchProtocol::match(const KIO::UDSEntry &entry, QHash<QRegularExp
         QMimeDatabase mdb;
         QMimeType mimetype = mdb.mimeTypeForUrl(entryUrl);
         if (mimetype.inherits(QStringLiteral("text/plain"))) {
-            matchedEverything = contentContainsPattern(entryUrl, regexHash);
+            matchedAny = contentContainsPattern(entryUrl, regexHash, isOrMode);
         }
     }
 
-    return matchedEverything;
+    return matchedAny;
 }
 
 //  Scan a pattern looking for single quotes. A quote within a word,
@@ -422,7 +437,7 @@ QString FileNameSearchProtocol::escapeApostrophes(const QString pattern)
 //  Split the search string on spaces into a list of terms, returning the terms
 //  as keys in a QHash. Used with the SearchSyntax=WordList option.
 
-QStringList FileNameSearchProtocol::splitWordList(const QString pattern)
+QStringList FileNameSearchProtocol::splitWordList(const QString pattern, bool escape)
 {
     //  Handle quoted phrases, accepting single or double quotes.
     //  Backslashed quotes are treated as normal characters.
@@ -434,39 +449,55 @@ QStringList FileNameSearchProtocol::splitWordList(const QString pattern)
     //  if it is a quoted phrase "Adventures in Wonderland".
 
     QStringList wordList;
-    QString escapedPattern = escapeApostrophes(pattern);
+    // Only escape apostrophes if we are building for the internal regex crawler
+    QString processedPattern = escape ? escapeApostrophes(pattern) : pattern;
 
     bool inSingleQuotes = false;
     bool inDoubleQuotes = false;
     bool escaped = false;
     QString splitTerm = QString();
 
-    auto addTerm = [&wordList, &splitTerm](const QString term) {
+    auto addTerm = [&wordList, &splitTerm, escape](const QString term) {
         if (!term.isEmpty()) {
-            wordList.append(term);
+            QString processedTerm = term;
+            if (escape) {
+                processedTerm = escapePhrase(processedTerm);
+            } else {
+                // For rg --fixed-strings, skip QRegularExpression::escape,
+                // but optionally normalize spaces/underscores.
+                processedTerm.replace(QRegularExpression(QStringLiteral("(\\s|_)+")), QStringLiteral(" "));
+            }
+            wordList.append(processedTerm);
             splitTerm = QString();
         }
     };
 
-    for (const auto &c : escapedPattern) {
+    for (int i = 0; i < processedPattern.length(); ++i) {
+        const QChar c = processedPattern.at(i);
         if (escaped) {
             splitTerm.append(c);
             escaped = false;
         } else if (c == QLatin1Char('\\')) {
             escaped = true;
         } else if (c == QLatin1Char('\'') && !inDoubleQuotes) {
-            if (inSingleQuotes) {
-                addTerm(escapePhrase(splitTerm));
+            // Check if this is an apostrophe inside a word (e.g., "Alice's")
+            bool isApostrophe = (i > 0 && i + 1 < processedPattern.length() && !processedPattern.at(i - 1).isSpace() && !processedPattern.at(i + 1).isSpace());
+
+            if (isApostrophe) {
+                splitTerm.append(c);
+            } else {
+                if (inSingleQuotes) {
+                    addTerm(splitTerm);
+                }
+                inSingleQuotes = !inSingleQuotes;
             }
-            inSingleQuotes = !inSingleQuotes;
         } else if (c == QLatin1Char('"') && !inSingleQuotes) {
             if (inDoubleQuotes) {
-                addTerm(escapePhrase(splitTerm));
+                addTerm(splitTerm);
             }
             inDoubleQuotes = !inDoubleQuotes;
         } else if (c.isSpace() && !inSingleQuotes && !inDoubleQuotes) {
             if (!splitTerm.isEmpty()) {
-                splitTerm = escapePhrase(splitTerm);
                 addTerm(splitTerm);
             }
         } else {
@@ -475,7 +506,7 @@ QStringList FileNameSearchProtocol::splitWordList(const QString pattern)
     }
 
     if (!splitTerm.isEmpty()) {
-        addTerm(escapePhrase(splitTerm));
+        addTerm(splitTerm);
     }
 
     return wordList;
@@ -511,7 +542,28 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
 
     SearchSrcs srcs = parseSearchSrc(optionSrc, SearchSrc::ExternalThenInternal);
     SearchOptions options = parseSearchOptions(optionContent, optionHidden, SearchOption::SearchFileName);
-    SearchSyntax syntax = parseSearchSyntax(optionSyntax, SearchSyntax::Regex);
+    // Setting default syntax to regex will break external search
+    // when search terms contain special characters since no escaping will be done.
+    SearchSyntax syntax = parseSearchSyntax(optionSyntax, SearchSyntax::WordList);
+
+    // Check matchCase (default to case-insensitive if parameter is missing)
+    if (urlQuery.queryItemValue(QStringLiteral("matchCase")) == QStringLiteral("1")) {
+        options.setFlag(SearchOption::CaseSensitive);
+    }
+
+    // Check matchWord
+    if (urlQuery.queryItemValue(QStringLiteral("matchWord")) == QStringLiteral("1")) {
+        options.setFlag(SearchOption::MatchWord);
+    }
+
+    // Match mode: AND, OR
+    const QString optionMode = urlQuery.queryItemValue(QStringLiteral("matchMode")); // "and" or "or"
+    if (QString::compare(optionMode, QLatin1String("or"), Qt::CaseInsensitive) == 0) {
+        options.setFlag(SearchOption::MatchOr);
+    }
+
+    // Choose CaseSensitive vs CaseInsensitive based on option flag.
+    const auto caseOption = options.testFlag(SearchOption::CaseSensitive) ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption;
 
     //  Don't try to content search the /proc directory of Linux, you'll get ptrace
     //  failures in the log, similarly don't search /sys as this can hang.
@@ -525,22 +577,35 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         }
     }
 
+    // Qt regex has different expectations compared to rg
+    // so they need to be handled differently.
     QStringList termList;
+    QStringList rgTermList;
+    QStringList findTermList; // used by 'find' utility
+    QString rawPhrase = search;
+
     switch (syntax) {
     case SearchSyntax::Regex:
         termList = {search};
+        rgTermList = {search};
         break;
     case SearchSyntax::Phrase:
+        rawPhrase.replace(QRegularExpression(QStringLiteral("(\\s|_)+")), QStringLiteral(" "));
+        rgTermList = {rawPhrase};
+
         search = escapePhrase(search);
         termList = {search};
         break;
     case SearchSyntax::WordList:
-        termList = splitWordList(search);
+        termList = splitWordList(search, true); // Fully escaped for internal crawler
+        rgTermList = splitWordList(search, false); // Clean literals for rg and find
         break;
     }
 
-    //  Check the split up list of search terms or expressions to see whether they are valid.
+    findTermList = rgTermList;
 
+    // Check the split up list of search terms or expressions to see whether they are valid
+    // PCRE regex before executing long-running searches. If invalid, it returns an early error.
     auto invalidRegex = [](const QString &search, QString errorString) {
         qCWarning(KIO_FILENAMESEARCH) << "Invalid QRegularExpression/PCRE search pattern:" << search;
         errorString[0] = errorString[0].toUpper();
@@ -548,41 +613,334 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
                                        i18nc("@info:status", "Invalid search query: '%1'\nExpected a regular expression: %2", search, errorString));
     };
 
+    // Match word: when matchWord is set, wrap each individual term in \b first.
+    if (options.testFlag(SearchOption::MatchWord)) {
+        for (auto &term : termList) {
+            term = QStringLiteral("\\b%1\\b").arg(term);
+        }
+    }
+
     for (auto term : termList) {
-        const QRegularExpression regex(term, QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpression regex(term, caseOption);
         if (!regex.isValid()) {
             return invalidRegex(regex.pattern(), regex.errorString());
         }
     }
 
 #if !defined(Q_OS_WIN32)
-    // Prefer using external tools if available
-    if (srcs.testFlag(SearchSrc::External) && options.testFlag(SearchOption::SearchContent) && (syntax == SearchSyntax::Phrase || syntax == SearchSyntax::Regex)
-        && dirUrl.isLocalFile()) {
-        const QRegularExpression regex(search, QRegularExpression::CaseInsensitiveOption);
-        if (regex.isValid()) {
-            KIO::WorkerResult result = searchDirWithExternalTool(dirUrl, regex);
-            if (result.error() == KIO::ERR_UNSUPPORTED_ACTION) {
-                if (srcs.testFlag(SearchSrc::Internal)) {
-                    qCDebug(KIO_FILENAMESEARCH) << "External tool not available. Fall back to KIO.";
+    // Prefer using external tools if available.
+    // Passes the pattern to searchDirWithExternalTool() (which invokes kio-filenamesearch-grep / ripgrep).
+    // This path runs only when searching on local directories.
+    if (dirUrl.isLocalFile() && srcs.testFlag(SearchSrc::External)) {
+        QString rgPattern;
+        QString rgOptions;
+        QString rgExcludeContentSearch;
+        QString rgExcludeFilenameSearch;
+
+        // Base flags for commands that output regular text streams (like rg --files)
+        // Must not contain --null since that will pass to next rg in pipeline
+        // which will see null and think is a binary.
+        // Base and pipe flags for rg (no --null needed since awk handles output formatting).
+
+        // Because the filename pipeline(rg --files) and the content
+        // pipeline(rg --files-with-matches feeding xargs -0) have different input / output requirements,
+        // they should handle null-termination independently:
+        // - Filename pipeline outputs newlines (\n) so intermediate rg filters can read them
+        // as normal text lines, terminated by awk at the very end.
+        // Content pipeline uses --null on rg --files-with-matches so that xargs -0 can consume
+        // the file paths safely.
+
+        QString rgBaseFlags = QStringLiteral("--no-messages --follow --glob-case-insensitive --threads=2");
+
+        // Flags for piping / final output stages that need null-termination (--null)
+        QString rgCommonFlags = QStringLiteral("--line-buffered %1").arg(rgBaseFlags);
+        QString rgPipeFlags = QStringLiteral("--line-buffered %1").arg(rgBaseFlags);
+
+        // Must be the same name as defined in kio-filenamesearch-grep
+        QString rgBin = QStringLiteral("$SEARCH_BIN");
+
+        // Since filenames can contain spaces, newlines, or weird symbols,
+        // null-byte separation (\0) is the robust way to go.
+        char sep = '\0';
+
+        // Excluded file extensions. Should be used during content search.
+        QStringList excludeExtensions = {
+            QStringLiteral("*.mp3"),
+            QStringLiteral("*.flac"),
+            QStringLiteral("*.wav"),
+            QStringLiteral("*.aac"),
+            QStringLiteral("*.ogg"),
+            QStringLiteral("*.m4a"),
+            QStringLiteral("*.mp4"),
+            QStringLiteral("*.mkv"),
+            QStringLiteral("*.avi"),
+            QStringLiteral("*.mov"),
+            QStringLiteral("*.webm"),
+            QStringLiteral("*.flv"),
+            QStringLiteral("*.jpg"),
+            QStringLiteral("*.jpeg"),
+            QStringLiteral("*.png"),
+            QStringLiteral("*.gif"),
+            QStringLiteral("*.webp"),
+        };
+
+        // Use an empty list to simplify print output from debugging
+        // excludeExtensions = {QStringLiteral("")};
+
+        // Excluded files or folders. Should be used during filename and content search.
+        // 'dosdevices' excludes wine devices when hidden files are included.
+        QStringList excludeFiles = {QStringLiteral("**/dosdevices/**")};
+
+        const QString rgCase = options.testFlag(SearchOption::CaseSensitive) ? QStringLiteral("s") : QStringLiteral("i");
+        const bool isModeAND = !options.testFlag(SearchOption::MatchOr);
+        bool searchContent = options.testFlag(SearchOption::SearchContent);
+        bool includeHiddenFiles = options.testFlag(SearchOption::IncludeHiddenFiles) || options.testFlag(SearchOption::IncludeHidden);
+        bool includeHiddenFolders = options.testFlag(SearchOption::IncludeHiddenFolders) || options.testFlag(SearchOption::IncludeHidden);
+
+        // If only searching hidden files without descending into hidden folders
+        // rg can use --maxdepth 1 for hidden directories or custom globs.
+        if (includeHiddenFiles || includeHiddenFolders) {
+            rgBaseFlags += QStringLiteral(" --hidden");
+            rgCommonFlags += QStringLiteral(" --hidden");
+        }
+
+        // To support special symbols (@, $, ^, etc.) as literal characters while still allowing \b and |
+        // to function, the flag --fixed-strings should not be used. Instead escape the individual
+        // search terms using Qt's regex escape mechanism before passing them to rg.
+        // In ripgrep's default regex mode (-e), any special symbol that is escaped with a
+        // backslash (e.g., \@, \^, \$) is treated strictly as a literal character.
+        for (auto &term : rgTermList) {
+            // Escape special regex symbols for rg engine first
+            if (syntax != SearchSyntax::Regex) {
+                term = QRegularExpression::escape(term);
+            }
+
+            // Apply matchWord boundaries second (so \b remains an active regex token).
+            if (options.testFlag(SearchOption::MatchWord)) {
+                term = QStringLiteral("\\b%1\\b").arg(term);
+            }
+
+            // Escape single quotes for the shell last.
+            // This turns 'Alice's' into 'Alice'\''s' so the shell receives it safely.
+            term.replace(QLatin1String("'"), QLatin1String("'\\''"));
+        }
+
+        for (auto &term : findTermList) {
+            // Escape single quotes for the shell:
+            // This replaces ' with '\'' so the shell safely handles apostrophes inside single-quoted scripts.
+            term.replace(QLatin1String("'"), QLatin1String("'\\''"));
+        }
+
+        // -----------------------------------------------------------------
+        // FILENAME Search Pipeline (using find)
+        // Why not use rg --files piped to rg:
+        // Issue 1:
+        //      rg --files misses directories since it lists files only.
+        //      If a user searches for a folder name (e.g., searching for a folder named "Projects"),
+        //      rg --files will never output it. On the other hand, find lists both files and directories.
+        // Issue 2:
+        //      When piping 'rg --files' into another rg, ripgrep searches the entire path
+        //      string (e.g., /home/me/Documents/file.txt). If search term is 'doc', rg will find a match
+        //      for 'file.txt'.
+        // Piped into awk, find handles directory traversal, while awk provides regex and logic filter.
+        // -----------------------------------------------------------------
+        // -L:
+        //      follow symlinks (matching --follow)
+        // . :
+        //      start directory
+        // -mindepth 1:
+        //      Only evaluate files and folders inside the directory, skipping the root . node.
+        //      Without this, no files will be found.
+        // -not -path '*/.*':
+        //      skip hidden files/folders unless includeHidden is true
+        // -path '*/dosdevices' -prune:
+        //      Matches the dosdevices directory and tells find (-prune) to stop going any deeper into it.
+        // -o -print:
+        //      Otherwise (-o), print the file/folder path.
+        // find -L . -mindepth 1 ... -print:
+        //      Recursively traverses the directory (following symlinks via -L), skips hidden files/folders
+        //      and Wine dosdevices, and outputs every file and directory path as a flat list.
+        // awk -F'/' '{ filename = $NF; if (tolower(filename) ~ /.../) print $0 }':
+        //      Splits each path by the slash character (/) and isolates only the final segment ($NF),
+        //      which represents the actual filename or folder name. It then checks if search term matches
+        //      that filename (case-insensitively using tolower()) and prints the full path only
+        //      if the filename itself matches.
+        // awk 'BEGIN { ORS="\0" } !seen[$0]++':
+        //      Deduplicates the output and separates each result with a null byte (\0), which is
+        //      the exact format QProcess expects to stream items into Dolphin.
+        // IGNORECASE vs tolower():
+        //      IGNORECASE is a non-standard extension exclusive to GNU awk (gawk).
+        //      Many Linux distributions (such as Debian and Ubuntu derivatives) use mawk as their
+        //      default /usr/bin/awk. When mawk encounters IGNORECASE = 1, it throws a
+        //      syntax/runtime error and aborts the pipeline.
+        //      tolower(), on the other hand, is a mandatory part of the POSIX awk standard,
+        //      ensuring it works across gawk, mawk, BSD awk, and BusyBox awk on every Linux distro.
+        // Word start (\b) becomes: (^|[^[:alnum:]_])
+        // Word end (\b) becomes: ([^[:alnum:]_]|$)
+
+        QString findFlags = QStringLiteral("-L . -mindepth 1");
+        QString findExclusions;
+
+        // Build exclusion string from a list for when searching in filenames.
+        // Usually wine or system files (folders).
+        for (const QString &file : excludeFiles) {
+            // Also used by content search.
+            rgExcludeFilenameSearch += QStringLiteral(" -g '!%1'").arg(file);
+            findExclusions += QStringLiteral(" -path '%1' -prune").arg(file);
+        }
+
+        if (!includeHiddenFolders) {
+            // If hidden folders shouldn't be searched, prune them too
+            findExclusions += QStringLiteral(" -o -name '.*' -prune");
+        }
+
+        QString filenamePipeline = QStringLiteral("find %1 \\( %2 \\) -o -print 2>/dev/null").arg(findFlags, findExclusions);
+
+        const bool caseSensitive = options.testFlag(SearchOption::CaseSensitive);
+        const bool matchWord = options.testFlag(SearchOption::MatchWord);
+        QString awkCond;
+
+        if (isModeAND) {
+            QStringList conditions;
+            for (const QString &term : findTermList) {
+                QString cleanTerm = term;
+
+                if (!caseSensitive) {
+                    cleanTerm = cleanTerm.toLower();
+                }
+
+                QString expr;
+                if (matchWord) {
+                    // Equivalent to \bword\b
+                    expr = QStringLiteral("(^|[^[:alnum:]_])%1([^[:alnum:]_]|$)").arg(cleanTerm);
                 } else {
-                    qCDebug(KIO_FILENAMESEARCH) << "External tool not available. Test fails.";
-                    return KIO::WorkerResult::fail(KIO::ERR_CANNOT_LAUNCH_PROCESS, QStringLiteral("External tool not available"));
+                    expr = cleanTerm;
+                }
+
+                if (!caseSensitive) {
+                    // conditions.append(QStringLiteral("index(tolower(filename), \"%1\") > 0").arg(expr));
+                    conditions.append(QStringLiteral("tolower(filename) ~ /%1/").arg(expr));
+                } else {
+                    conditions.append(QStringLiteral("filename ~ /%1/").arg(expr));
+                }
+            }
+            awkCond = conditions.join(QStringLiteral(" && "));
+        } else {
+            QStringList processedTerms;
+            for (const QString &term : findTermList) {
+                QString cleanTerm = term;
+
+                if (!caseSensitive) {
+                    cleanTerm = cleanTerm.toLower();
+                }
+
+                if (matchWord) {
+                    processedTerms.append(QStringLiteral("(^|[^[:alnum:]_])%1([^[:alnum:]_]|$)").arg(cleanTerm));
+                } else {
+                    processedTerms.append(cleanTerm);
+                }
+            }
+
+            QString joinTerms = processedTerms.join(QStringLiteral("|"));
+            if (!caseSensitive) {
+                awkCond = QStringLiteral("tolower(filename) ~ /%1/").arg(joinTerms);
+            } else {
+                awkCond = QStringLiteral("filename ~ /%1/").arg(joinTerms);
+            }
+        }
+
+        // Pipe 'find' output into awk using standard tolower() instead of IGNORECASE
+        filenamePipeline += QStringLiteral(" | awk -F'/' '{ filename = $NF; if (%1) print $0 }'").arg(awkCond);
+
+        // -----------------------------------------------------------------
+        // CONTENT Search Pipeline (if requested)
+        // -----------------------------------------------------------------
+        QString contentPipeline;
+        if (searchContent) {
+            // Build exclusion string from a list for content search.
+            // Since a content search is normally done in a text format,
+            // exclude most used media file extensions to speed up the search since
+            // rg will not properly detect them. Use 'rg --files' to check what rg will search in.
+            for (const QString &ext : excludeExtensions) {
+                rgExcludeContentSearch += QStringLiteral(" -g '!%1'").arg(ext);
+            }
+            // Also add exclusions used in a filename search.
+            rgExcludeContentSearch += rgExcludeFilenameSearch;
+
+            if (isModeAND) {
+                QString include_null = (rgTermList.size() > 1) ? QStringLiteral("--null") : QStringLiteral("");
+
+                // AND mode: Requires chaining via xargs so files must contain term1 AND term2.
+                // Add --null here so rg --files-with-matches outputs null-terminated paths for xargs -0.
+                // Adding --null when is only one term, will produce multiple results when term is in
+                // filename and also contents, since xarg won't be added.
+                contentPipeline = QStringLiteral("%1 %2 --files-with-matches %3 %4 -%5 '%6' .")
+                                      .arg(rgBin)
+                                      .arg(include_null)
+                                      .arg(rgCommonFlags)
+                                      .arg(rgExcludeContentSearch)
+                                      .arg(rgCase)
+                                      .arg(rgTermList.first());
+
+                for (int i = 1; i < rgTermList.size(); ++i) {
+                    contentPipeline +=
+                        QStringLiteral(" | xargs -0 -r %1 %2 --files-with-matches -%3 '%4'").arg(rgBin).arg(rgPipeFlags).arg(rgCase).arg(rgTermList[i]);
                 }
             } else {
-                return result;
+                // OR mode: A single rg with joined terms using (|)
+                QString joinTerms = rgTermList.join(QStringLiteral("|"));
+                contentPipeline = QStringLiteral("%1 --files-with-matches %2 %3 -%4 '%5' .")
+                                      .arg(rgBin)
+                                      .arg(rgCommonFlags)
+                                      .arg(rgExcludeContentSearch)
+                                      .arg(rgCase)
+                                      .arg(joinTerms);
             }
+        }
+
+        // -----------------------------------------------------------------
+        // Combine pipelines and stream uniquely via awk
+        // -----------------------------------------------------------------
+        if (searchContent) {
+            // Group both pipelines, pipe into awk to deduplicate on-the-fly while keeping line-buffering.
+            // Tell awk to use a null byte (\0) as its output record separator (ORS="\0") instead of a newline.
+            rgPattern = QStringLiteral("{ %1; %2; } | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline, contentPipeline);
+        } else {
+            rgPattern = QStringLiteral("%1 | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline);
+        }
+
+        // When flag --content-pipeline is used, kio-filenamesearch-grep will run rg in a shell 'sh -c "$2" &'
+        // otherwise 'exec "$SEARCH_BIN" $OPTIONS $EXCL $REQUIRED_OPTIONS -e "$2" .'
+        // Shell is not ideal since risks leaving rg running if user stops the search on a large folder,
+        // but is needed to pipeline rg and xargs in order to support multiple AND search terms
+        // or to search in filenames, and filenames and file contents.
+        rgOptions = QStringLiteral("--content-pipeline");
+        // qCDebug(KIO_FILENAMESEARCH) << "Final search pattern:" << rgPattern;
+
+        KIO::WorkerResult result = searchDirWithExternalTool(dirUrl, rgPattern, rgOptions, sep);
+        if (result.error() == KIO::ERR_UNSUPPORTED_ACTION) {
+            if (srcs.testFlag(SearchSrc::Internal)) {
+                qCDebug(KIO_FILENAMESEARCH) << "External tool not available. Fall back to KIO.";
+            } else {
+                qCDebug(KIO_FILENAMESEARCH) << "External tool not available. Test fails.";
+                return KIO::WorkerResult::fail(KIO::ERR_CANNOT_LAUNCH_PROCESS, QStringLiteral("External tool not available"));
+            }
+        } else {
+            return result;
         }
     }
 #endif
 
+    // Populates regexHash for the internal C++ recursive crawler when external tools
+    // aren't used or when searching non-local URLs.
     if (srcs.testFlag(SearchSrc::Internal)) {
+        qCDebug(KIO_FILENAMESEARCH) << "SearchSrc::Internal";
         std::set<QString> iteratedDirs;
         std::queue<QUrl> pendingDirs;
         QHash<QRegularExpression, int> regexHash;
 
         for (auto term : termList) {
-            const QRegularExpression regex(term, QRegularExpression::CaseInsensitiveOption);
+            const QRegularExpression regex(term, caseOption);
             if (regex.isValid()) {
                 regexHash[regex] = 0;
             }
@@ -665,6 +1023,11 @@ void FileNameSearchProtocol::searchDir(const QUrl &dirUrl,
             // UDS_NAME is e.g. "foo/bar/somefile.txt"
             const QString leaf = path + item.name();
 
+            // Skip Wine dosdevices entirely, mirroring rg's '**/dosdevices/**' glob filter.
+            if (leaf.contains(QLatin1String("/dosdevices/"))) {
+                continue;
+            }
+
             if (!hasBeenVisited(leaf, iteratedDirs)) {
                 entryUrl.setPath(leaf);
 
@@ -684,6 +1047,8 @@ void FileNameSearchProtocol::searchDir(const QUrl &dirUrl,
 
                     if (item.isReadable() && (!item.isHidden() || options.testFlag(SearchOption::IncludeHiddenFolders))) {
                         const QString linkDest = entry.stringValue(KIO::UDSEntry::UDS_LINK_DEST);
+                        const QString basePath = dirUrl.toLocalFile();
+
                         if (!linkDest.isEmpty()) {
                             if (dirUrl.isLocalFile()) {
                                 // Only follow links to folders inside the search folder or the home
@@ -732,9 +1097,9 @@ void FileNameSearchProtocol::searchDir(const QUrl &dirUrl,
 
 #if !defined(Q_OS_WIN32)
 
-KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &dirUrl, const QRegularExpression &regex)
+KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &dirUrl, const QString pattern, const QString options, const char sep)
 {
-    qCDebug(KIO_FILENAMESEARCH) << "searchDirWithExternalTool dir:" << dirUrl << "pattern:" << regex.pattern();
+    qCDebug(KIO_FILENAMESEARCH) << "searchDirWithExternalTool dir:" << dirUrl << "pattern:" << pattern;
 
     const QString programName = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("kio_filenamesearch/kio-filenamesearch-grep"));
     if (programName.isEmpty()) {
@@ -747,7 +1112,7 @@ KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &
     QProcess process;
     process.setProgram(programName);
     process.setWorkingDirectory(dirUrl.toLocalFile());
-    process.setArguments({QStringLiteral("--run"), regex.pattern()});
+    process.setArguments({QStringLiteral("--run"), pattern, options});
 
     qCDebug(KIO_FILENAMESEARCH) << "Start" << process.program() << "args:" << process.arguments() << "in:" << process.workingDirectory();
     process.start(QIODeviceBase::ReadWrite | QIODeviceBase::Unbuffered);
@@ -762,7 +1127,6 @@ KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &
     QDir rootDir(dirUrl.path());
     QUrl url(dirUrl);
     QByteArray output;
-    const char sep = '\0';
 
     auto sendMatch = [this, &rootDir, &url](const QString &result) {
         qCDebug(KIO_FILENAMESEARCH) << "RESULT:" << result;
@@ -782,12 +1146,31 @@ KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &
     };
 
     do {
-        if (!process.waitForReadyRead()) {
+        // Check if Dolphin/KIO has requested a cancellation
+        if (wasKilled() && process.state() != QProcess::ProcessState::NotRunning) {
+            qCDebug(KIO_FILENAMESEARCH) << "Search canceled by user. Terminating external process...";
+
+            // Send SIGTERM so the shell script's trap catches it and cleans up its children
+            process.terminate();
+
+            // Give it up to 500ms to exit gracefully via trap
+            if (!process.waitForFinished(500)) {
+                // If it still hasn't exited, force-kill as a last resort
+                process.kill();
+            }
+
+            return KIO::WorkerResult::fail(KIO::ERR_USER_CANCELED, QStringLiteral("Search canceled"));
+        }
+
+        // Wait for output with a short timeout (100ms) so we can re-check wasKilled() regularly
+        if (!process.waitForReadyRead(100)) {
             continue;
         }
+
         output.append(process.readAllStandardOutput());
-        qCDebug(KIO_FILENAMESEARCH) << "STDOUT:" << output;
+        // qCDebug(KIO_FILENAMESEARCH) << "STDOUT:" << output;
         int begin = 0;
+
         while (begin < output.size()) {
             const int end = output.indexOf(sep, begin);
             if (end < 0) {
@@ -802,6 +1185,7 @@ KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &
 
             begin = end + 1;
         }
+
         if (begin < output.size()) {
             output = output.mid(begin);
         } else {

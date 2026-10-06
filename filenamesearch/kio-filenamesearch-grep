@@ -1,5 +1,5 @@
 #!/bin/sh
-set -ef
+# set -ef
 
 # Requirements for this script:
 #
@@ -32,13 +32,70 @@ case $1 in
         ;;
 
     --run)
+        # Capture the target directory where the search is running.
+        SEARCH_DIR="$PWD"
+        case "$SEARCH_DIR" in
+	        # If the working directory is root, exclude the directories "/dev", "/proc" and "/sys".
+            ("/dev"|"/proc"|"/sys")
+                echo "Invalid directory:" "$SEARCH_DIR" 1>&2
+                exit 1;;
+            ("/")
+                EXCL="--glob !/dev/ --glob !/sys/ --glob !/proc/"
+                ;;
+            (*)
+                EXCL=""
+                ;;
+        esac
+
+        # Verify that ripgrep or ripgrep-all is actually available.
+        # Favor rg instead of rga since rg is much faster. rga searches .zip, SQLite databases. 
+        # Instead of treating them as unsearchable binaries, it routes them through adapters 
+        # like poppler for PDFs, ffmpeg for media files, or zip extractors using rga-preproc 
+        # to convert their contents into plain text on the fly.
+        if rg --version 2>/dev/null | grep -q 'ripgrep'; then
+            export SEARCH_BIN="rg"
+        elif rga --version 2>/dev/null | grep -q 'ripgrep-all'; then
+            export SEARCH_BIN="rga"
+        else
+            exit 127
+        fi
+
+        if [ "$3" = "--content-pipeline" ]; then
+            # Run the pipeline in its own new process group (-m enables job control)
+            set -m
+            sh -c "$2"
+            CHILD_PID=$!
+
+            cleanup() {
+                # Useful for debugging
+                # echo "[$(date)] Force-killing pipeline for directory: $SEARCH_DIR" >> /tmp/grep_debug.log
+                
+                # Kill the specific child process group
+                kill -9 -$CHILD_PID 2>/dev/null
+                
+                # Fallback: kill any rg or awk processes running inside this working directory
+                pkill -9 -f "rg.*$SEARCH_DIR" 2>/dev/null
+                
+                exit 0
+            }
+
+            # Trap TERM, INT, and EXIT to guarantee cleanup runs on cancellation
+            trap cleanup TERM INT EXIT
+
+            wait $CHILD_PID
+            EXIT_CODE=$?
+            exit $EXIT_CODE
+        fi
+
+        # Otherwise, standard single-pass search fallback...
         # These options are required for the search to work.
         REQUIRED_OPTIONS="--files-with-matches --null --no-messages"
-        
+
         # You can modify these options.
-        # -j2:             Limit search to 2 threads. Remove this to get maximum performance on SSD, but it will hurt performance badly on HDD.
-        # --line-buffered: Show each result in Dolphin as soon as it is found. Removing this might speed up the search a tiny bit, but
-        #                  the first result might appear later.
+        # -j2:             Limit search to 2 threads. Remove this to get maximum performance on SSD, 
+        #                  but it will hurt performance badly on HDD.
+        # --line-buffered: Show each result in Dolphin as soon as it is found. Removing this might 
+        #                  speed up the search a tiny bit, but the first result might appear later.
         # -L:              Follow symlinks.
         # -i:              Make search case insensitive
         # -s:              Make search case sensitive
@@ -46,26 +103,12 @@ case $1 in
         #                  insensitive search, including upper case makes the search case sensitive).
         # --hidden:        Don't skip hidden files and directories.
         # --no-ignore:     Don't respect .gitignore/.ignore settings.
-        OPTIONS="-j2 --line-buffered -L -i --hidden --no-ignore"
+        # -U, --multiline  Enable searching across multiple lines.
 
-	# If the working drectory is root, exclude the directories "/dev", "/proc" and "/sys".
-	PWD=`pwd`
-	case $PWD in
-	    ("/dev"|"/proc"|"/sys")
-	        echo "Invalid directory:" $PWD 1>&2
-	        exit 1;;
-            ("/")
-                EXCL="--glob !/dev/ --glob !/sys/ --glob !/proc/"
-		;;
-        esac
-        
-        if rga --version 2>/dev/null | grep -q 'ripgrep-all'; then
-            exec rga $OPTIONS $EXCL $REQUIRED_OPTIONS -e "$2" .
-        elif rg --version 2>/dev/null | grep -q 'ripgrep'; then
-            exec rg $OPTIONS $EXCL $REQUIRED_OPTIONS -e "$2" .
-        else
-            exit 127
-        fi
+        # Combine default options with any dynamic options passed from the worker
+        OPTIONS="-j2 --line-buffered -L --hidden --no-ignore $3"
+
+        exec "$SEARCH_BIN" $OPTIONS $EXCL $REQUIRED_OPTIONS -e "$2" .
         ;;
 
     *)
