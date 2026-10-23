@@ -74,6 +74,18 @@ QString escapePhrase(const QString &regex)
 
     return escapedRegex;
 }
+
+QString escapeAwkRegex(const QString &pattern)
+{
+    QString escaped = pattern;
+    // Escape standard awk/egrep regex special characters.
+    // Note: We avoid escaping single quotes (') so the shell wrapper can safely handle apostrophes.
+    static const QString specialChars = QStringLiteral(R"(\.[]{}()*+?^$|/)");
+    for (int i = 0; i < specialChars.length(); ++i) {
+        escaped.replace(specialChars.at(i), QStringLiteral("\\") + specialChars.at(i));
+    }
+    return escaped;
+}
 }
 
 namespace FileNameSearch
@@ -590,6 +602,9 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         rgTermList = {search};
         break;
     case SearchSyntax::Phrase:
+        // This line normalizes any sequence of whitespace characters or underscores ((\s|_)+)
+        // down into a single standard space. It ensures search phrase matches files consistently,
+        // regardless of whether the user typed extra spaces or used underscores in their query.
         rawPhrase.replace(QRegularExpression(QStringLiteral("(\\s|_)+")), QStringLiteral(" "));
         rgTermList = {rawPhrase};
 
@@ -650,11 +665,8 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // Content pipeline uses --null on rg --files-with-matches so that xargs -0 can consume
         // the file paths safely.
 
-        QString rgBaseFlags = QStringLiteral("--no-messages --follow --glob-case-insensitive --threads=2");
-
-        // Flags for piping / final output stages that need null-termination (--null)
-        QString rgCommonFlags = QStringLiteral("--line-buffered %1").arg(rgBaseFlags);
-        QString rgPipeFlags = QStringLiteral("--line-buffered %1").arg(rgBaseFlags);
+        QString rgCommonFlags = QStringLiteral("-U --no-messages --follow --glob-case-insensitive --threads=2");
+        QString rgPipeFlags = QStringLiteral("--line-buffered %1").arg(rgCommonFlags);
 
         // Must be the same name as defined in kio-filenamesearch-grep
         QString rgBin = QStringLiteral("$SEARCH_BIN");
@@ -700,7 +712,6 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // If only searching hidden files without descending into hidden folders
         // rg can use --maxdepth 1 for hidden directories or custom globs.
         if (includeHiddenFiles || includeHiddenFolders) {
-            rgBaseFlags += QStringLiteral(" --hidden");
             rgCommonFlags += QStringLiteral(" --hidden");
         }
 
@@ -712,7 +723,9 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         for (auto &term : rgTermList) {
             // Escape special regex symbols for rg engine first
             if (syntax != SearchSyntax::Regex) {
-                term = QRegularExpression::escape(term);
+                // Also convert escaped spaces into flexible whitespace (\s+) so multi-word phrases
+                // can match across spaces and line breaks.
+                term = escapePhrase(term);
             }
 
             // Apply matchWord boundaries second (so \b remains an active regex token).
@@ -726,6 +739,10 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         }
 
         for (auto &term : findTermList) {
+            if (syntax != SearchSyntax::Regex) {
+                term = escapeAwkRegex(term);
+            }
+
             // Escape single quotes for the shell:
             // This replaces ' with '\'' so the shell safely handles apostrophes inside single-quoted scripts.
             term.replace(QLatin1String("'"), QLatin1String("'\\''"));
@@ -818,7 +835,6 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
                 }
 
                 if (!caseSensitive) {
-                    // conditions.append(QStringLiteral("index(tolower(filename), \"%1\") > 0").arg(expr));
                     conditions.append(QStringLiteral("tolower(filename) ~ /%1/").arg(expr));
                 } else {
                     conditions.append(QStringLiteral("filename ~ /%1/").arg(expr));
