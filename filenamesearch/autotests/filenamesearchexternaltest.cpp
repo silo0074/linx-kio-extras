@@ -134,9 +134,6 @@ QByteArrayList FilenameSearchExternalTest::doSearchQuery(QUrl url, KIO::ListJob:
 
     listJob->exec();
 
-    qDebug() << "SEARCH URL:" << url.toString();
-    qDebug() << "ACTUAL RESULTS:" << results;
-
     std::sort(results.begin(), results.end());
     return results;
 }
@@ -271,9 +268,6 @@ void FilenameSearchExternalTest::stringMatch()
     const QString path = QFINDTESTDATA("data/stringMatch");
     QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), {});
 
-    // The test now successfully passes since filename search is supported now with rg.
-    // QEXPECT_FAIL("Filename Match", "Should match filenames", Continue);
-
     QCOMPARE(results, expectedFiles);
 }
 
@@ -367,10 +361,6 @@ void FilenameSearchExternalTest::wordListMatch()
     const QString path = QFINDTESTDATA("data/stringMatch");
 
     QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), {});
-
-    // Current pipeline implementation can now handle wordlists.
-    QEXPECT_FAIL("Content Soup Match", "Should match collections of terms", Continue);
-    QEXPECT_FAIL("Content Random Soup Match", "Should match disordered collections of terms", Continue);
 
     QCOMPARE(results, expectedFiles);
 }

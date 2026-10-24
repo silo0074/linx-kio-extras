@@ -1,5 +1,5 @@
 #!/bin/sh
-# set -ef
+set -ef
 
 # Requirements for this script:
 #
@@ -63,24 +63,35 @@ case $1 in
         if [ "$3" = "--content-pipeline" ]; then
             # Run the pipeline in its own new process group (-m enables job control)
             set -m
-            sh -c "$2"
-            CHILD_PID=$!
 
             cleanup() {
                 # Useful for debugging
                 # echo "[$(date)] Force-killing pipeline for directory: $SEARCH_DIR" >> /tmp/grep_debug.log
-                
-                # Kill the specific child process group
-                kill -9 -$CHILD_PID 2>/dev/null
-                
-                # Fallback: kill any rg or awk processes running inside this working directory
-                pkill -9 -f "rg.*$SEARCH_DIR" 2>/dev/null
+
+                # Send a SIGTERM first
+                kill -- -$CHILD_PID 2>/dev/null
+
+                # Target any leftover find, awk, or rg processes
+                if [ "$SEARCH_DIR" = "/" ]; then
+                    pkill -f "$SEARCH_BIN.* \.$" 2>/dev/null
+                else
+                    pkill -f "$SEARCH_BIN.*$SEARCH_DIR" 2>/dev/null
+                fi
                 
                 exit 0
             }
 
-            # Trap TERM, INT, and EXIT to guarantee cleanup runs on cancellation
+            # Trap TERM, INT, and EXIT to guarantee cleanup runs on cancellation.
+            # Register trap BEFORE spawning the process.
             trap cleanup TERM INT EXIT
+
+            # Without the &, sh -c "$2" runs synchronously. The $!variable in shell scripting always holds 
+            # the PID of the last backgrounded job. If sh -c runs synchronously, $! will capture the PID 
+            # of whatever random background task ran before it, leaving CHILD_PID completely wrong or empty. 
+            # Adding the & backgrounding ensures $! correctly captures the exact PID of that shell 
+            # execution block so the cleanup() trap can target and kill it.
+            sh -c "$2" &
+            CHILD_PID=$!
 
             wait $CHILD_PID
             EXIT_CODE=$?

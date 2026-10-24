@@ -146,9 +146,6 @@ QByteArrayList FilenameSearchTest::doSearchQuery(QUrl url, KIO::ListJob::ListFla
 
     listJob->exec();
 
-    qDebug() << "SEARCH URL:" << url.toString();
-    qDebug() << "ACTUAL RESULTS:" << results;
-
     std::sort(results.begin(), results.end());
     return results;
 }

@@ -696,12 +696,9 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
             QStringLiteral("*.webp"),
         };
 
-        // Use an empty list to simplify print output from debugging
-        // excludeExtensions = {QStringLiteral("")};
-
         // Excluded files or folders. Should be used during filename and content search.
         // 'dosdevices' excludes wine devices when hidden files are included.
-        QStringList excludeFiles = {QStringLiteral("**/dosdevices/**")};
+        QStringList excludeFiles = {QStringLiteral("dosdevices"), QStringLiteral("sys"), QStringLiteral("proc"), QStringLiteral("dev")};
 
         const QString rgCase = options.testFlag(SearchOption::CaseSensitive) ? QStringLiteral("s") : QStringLiteral("i");
         const bool isModeAND = !options.testFlag(SearchOption::MatchOr);
@@ -709,10 +706,21 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         bool includeHiddenFiles = options.testFlag(SearchOption::IncludeHiddenFiles) || options.testFlag(SearchOption::IncludeHidden);
         bool includeHiddenFolders = options.testFlag(SearchOption::IncludeHiddenFolders) || options.testFlag(SearchOption::IncludeHidden);
 
+        QStringList findExclusionsList;
+
+        // Build excluded files for rg and find which have different regex requirements.
+        for (const QString &file : excludeFiles) {
+            rgExcludeFilenameSearch += QStringLiteral(" -g '!**/%1/**'").arg(file);
+            findExclusionsList.append(QStringLiteral("-path '*/%1*' -prune").arg(file));
+        }
+
+        QString findExclusions = findExclusionsList.join(QStringLiteral(" -o "));
+
         // If only searching hidden files without descending into hidden folders
         // rg can use --maxdepth 1 for hidden directories or custom globs.
         if (includeHiddenFiles || includeHiddenFolders) {
             rgCommonFlags += QStringLiteral(" --hidden");
+            findExclusions += QStringLiteral(" -o -name '.*' -prune");
         }
 
         // To support special symbols (@, $, ^, etc.) as literal characters while still allowing \b and |
@@ -796,21 +804,6 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // Word end (\b) becomes: ([^[:alnum:]_]|$)
 
         QString findFlags = QStringLiteral("-L . -mindepth 1");
-        QString findExclusions;
-
-        // Build exclusion string from a list for when searching in filenames.
-        // Usually wine or system files (folders).
-        for (const QString &file : excludeFiles) {
-            // Also used by content search.
-            rgExcludeFilenameSearch += QStringLiteral(" -g '!%1'").arg(file);
-            findExclusions += QStringLiteral(" -path '%1' -prune").arg(file);
-        }
-
-        if (!includeHiddenFolders) {
-            // If hidden folders shouldn't be searched, prune them too
-            findExclusions += QStringLiteral(" -o -name '.*' -prune");
-        }
-
         QString filenamePipeline = QStringLiteral("find %1 \\( %2 \\) -o -print 2>/dev/null").arg(findFlags, findExclusions);
 
         const bool caseSensitive = options.testFlag(SearchOption::CaseSensitive);
@@ -920,7 +913,9 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         if (searchContent) {
             // Group both pipelines, pipe into awk to deduplicate on-the-fly while keeping line-buffering.
             // Tell awk to use a null byte (\0) as its output record separator (ORS="\0") instead of a newline.
-            rgPattern = QStringLiteral("{ %1; %2; } | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline, contentPipeline);
+            // Run both pipelines concurrently using { %1 & %2 & } instead of { %1; %2; }
+            // to speed up the search with no major impact on disk I/O due to system caching.
+            rgPattern = QStringLiteral("{ %1 & %2 & } | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline, contentPipeline);
         } else {
             rgPattern = QStringLiteral("%1 | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline);
         }
