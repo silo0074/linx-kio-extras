@@ -350,6 +350,10 @@ void FilenameSearchExternalTest::wordListMatch_data()
            QByteArray("syntax=wordlist&checkContent=yes"),
            QByteArrayLiteral("Wonderland Adventures"),
            {QByteArrayLiteral("alice.txt")});
+    addRow("Content Quoted Multiline Phrase Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("'Wonderland Lewis'"),
+           {QByteArrayLiteral("alice.txt")});
 }
 
 void FilenameSearchExternalTest::wordListMatch()
