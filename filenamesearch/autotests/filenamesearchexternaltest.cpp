@@ -354,6 +354,10 @@ void FilenameSearchExternalTest::wordListMatch_data()
            QByteArray("syntax=wordList&checkContent=yes"),
            QByteArrayLiteral("'Wonderland Lewis'"),
            {QByteArrayLiteral("alice.txt")});
+    addRow("Content three words pipeline",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("Adventures in Wonderland"),
+           {QByteArrayLiteral("alice.txt")});
 }
 
 void FilenameSearchExternalTest::wordListMatch()
@@ -446,15 +450,16 @@ void FilenameSearchExternalTest::hiddenFilesAndFolders_data()
 {
     addColumns();
 
-    addRow("Content Match",
-           QByteArray("syntax=regex&checkContent=yes"),
-           QByteArrayLiteral("Wonderland"),
-           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice3.txt")});
+    addRow("Content Match", QByteArray("syntax=regex&checkContent=yes"), QByteArrayLiteral("Wonderland"), {QByteArrayLiteral("alice1.txt")});
 
     addRow("Content Match - Hidden Files and Folders",
            QByteArray("syntax=regex&includeHidden=yes&checkContent=yes"),
            QByteArrayLiteral("Wonderland"),
            {QByteArrayLiteral(".alice2.txt"), QByteArrayLiteral(".alice4.txt"), QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice3.txt")});
+    addRow("File Match - Exclude Hidden Files and Folders",
+           QByteArray("syntax=wordlist&includeHidden=no"),
+           QByteArrayLiteral("alice"),
+           {QByteArrayLiteral("alice1.txt")});
 }
 
 void FilenameSearchExternalTest::hiddenFilesAndFolders()
@@ -466,7 +471,6 @@ void FilenameSearchExternalTest::hiddenFilesAndFolders()
     const QString path = QFINDTESTDATA("data/hiddenFilesAndFolders");
     QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), KIO::ListJob::ListFlag::IncludeHidden);
 
-    QEXPECT_FAIL("Content Match", "Should ignore hidden files/folders by default", Continue);
     QCOMPARE(results, expectedFiles);
 }
 

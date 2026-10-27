@@ -666,7 +666,7 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // the file paths safely.
 
         QString rgCommonFlags = QStringLiteral("-U --no-messages --follow --glob-case-insensitive --threads=2");
-        QString rgPipeFlags = QStringLiteral("--line-buffered %1").arg(rgCommonFlags);
+        QString rgPipeFlags = QStringLiteral("--null --line-buffered %1").arg(rgCommonFlags);
 
         // Must be the same name as defined in kio-filenamesearch-grep
         QString rgBin = QStringLiteral("$SEARCH_BIN");
@@ -697,8 +697,12 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         };
 
         // Excluded files or folders. Should be used during filename and content search.
-        // 'dosdevices' excludes wine devices when hidden files are included.
-        QStringList excludeFiles = {QStringLiteral("dosdevices"), QStringLiteral("sys"), QStringLiteral("proc"), QStringLiteral("dev")};
+        // 'dosdevices', 'drive_c' excludes wine devices when hidden files are included.
+        QStringList excludeFiles = {QStringLiteral("dosdevices"),
+                                    QStringLiteral("drive_c"),
+                                    QStringLiteral("sys"),
+                                    QStringLiteral("proc"),
+                                    QStringLiteral("dev")};
 
         const QString rgCase = options.testFlag(SearchOption::CaseSensitive) ? QStringLiteral("s") : QStringLiteral("i");
         const bool isModeAND = !options.testFlag(SearchOption::MatchOr);
@@ -714,13 +718,19 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
             findExclusionsList.append(QStringLiteral("-path '*/%1*' -prune").arg(file));
         }
 
+        // Prune hidden files and/or folders based on search options
+        if (!includeHiddenFiles) {
+            findExclusionsList.append(QStringLiteral("-name '.*' -type f -prune"));
+        }
+        if (!includeHiddenFolders) {
+            findExclusionsList.append(QStringLiteral("-name '.*' -type d -prune"));
+        }
+
         QString findExclusions = findExclusionsList.join(QStringLiteral(" -o "));
 
-        // If only searching hidden files without descending into hidden folders
-        // rg can use --maxdepth 1 for hidden directories or custom globs.
+        // If searching hidden files or folders, enable --hidden in rg
         if (includeHiddenFiles || includeHiddenFolders) {
             rgCommonFlags += QStringLiteral(" --hidden");
-            findExclusions += QStringLiteral(" -o -name '.*' -prune");
         }
 
         // To support special symbols (@, $, ^, etc.) as literal characters while still allowing \b and |
@@ -913,9 +923,11 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         if (searchContent) {
             // Group both pipelines, pipe into awk to deduplicate on-the-fly while keeping line-buffering.
             // Tell awk to use a null byte (\0) as its output record separator (ORS="\0") instead of a newline.
-            // Run both pipelines concurrently using { %1 & %2 & } instead of { %1; %2; }
+            // Run both pipelines concurrently using { %1 & %2 & } or sequential { %1; %2; }
             // to speed up the search with no major impact on disk I/O due to system caching.
-            rgPattern = QStringLiteral("{ %1 & %2 & } | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline, contentPipeline);
+            // IMPORTANT: using parallel mode with & leaves lingering processes
+            // if search is restarted mid-way or stopped.
+            rgPattern = QStringLiteral("{ %1; %2; } | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline, contentPipeline);
         } else {
             rgPattern = QStringLiteral("%1 | awk 'BEGIN { ORS=\"\\0\" } !seen[$0]++'").arg(filenamePipeline);
         }
@@ -1034,8 +1046,8 @@ void FileNameSearchProtocol::searchDir(const QUrl &dirUrl,
             // UDS_NAME is e.g. "foo/bar/somefile.txt"
             const QString leaf = path + item.name();
 
-            // Skip Wine dosdevices entirely, mirroring rg's '**/dosdevices/**' glob filter.
-            if (leaf.contains(QLatin1String("/dosdevices/"))) {
+            // Skip Wine dosdevices and virtual drive_c folders
+            if (leaf.contains(QLatin1String("/dosdevices/")) || leaf.contains(QLatin1String("/drive_c/"))) {
                 continue;
             }
 

@@ -61,23 +61,24 @@ case $1 in
         fi
 
         if [ "$3" = "--content-pipeline" ]; then
-            # Run the pipeline in its own new process group (-m enables job control)
-            set -m
+            # Run the pipeline in its own new process group (-m enables job control).
+            # Try to enable job control, but don't let it crash or fail the script 
+            # if running in a non-interactive background worker (like KIO in a VM).
+            # IMPORTANT: job control using 'set -m' is not supported by all distros.
 
             cleanup() {
-                # Useful for debugging
-                # echo "[$(date)] Force-killing pipeline for directory: $SEARCH_DIR" >> /tmp/grep_debug.log
-
-                # Send a SIGTERM first
-                kill -- -$CHILD_PID 2>/dev/null
-
-                # Target any leftover find, awk, or rg processes
-                if [ "$SEARCH_DIR" = "/" ]; then
-                    pkill -f "$SEARCH_BIN.* \.$" 2>/dev/null
-                else
-                    pkill -f "$SEARCH_BIN.*$SEARCH_DIR" 2>/dev/null
+                if [ -n "$CHILD_PID" ]; then
+                    # Recursively find and kill all descendants from the bottom up.
+                    # This ensures leaf processes (rg, find, awk, xargs) are terminated 
+                    # before their parent shells, preventing any process leakage or reparenting.
+                    kill_tree() {
+                        for child in $(pgrep -P "$1" 2>/dev/null); do
+                            kill_tree "$child"
+                        done
+                        kill -9 "$1" 2>/dev/null
+                    }
+                    kill_tree "$CHILD_PID"
                 fi
-                
                 exit 0
             }
 
