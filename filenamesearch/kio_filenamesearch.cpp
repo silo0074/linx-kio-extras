@@ -475,8 +475,7 @@ QStringList FileNameSearchProtocol::splitWordList(const QString pattern, bool es
             if (escape) {
                 processedTerm = escapePhrase(processedTerm);
             } else {
-                // For rg --fixed-strings, skip QRegularExpression::escape,
-                // but optionally normalize spaces/underscores.
+                // For rg, skip QRegularExpression::escape, but optionally normalize spaces/underscores.
                 processedTerm.replace(QRegularExpression(QStringLiteral("(\\s|_)+")), QStringLiteral(" "));
             }
             wordList.append(processedTerm);
@@ -589,6 +588,28 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         }
     }
 
+    // -----------------------------------------------------------------
+    // Detect if the query contains a multi-word phrase
+    // -----------------------------------------------------------------
+    bool hasPhrase = (syntax == SearchSyntax::Phrase);
+    if (syntax == SearchSyntax::WordList) {
+        // Test split terms without escaping to see if any token contains whitespace
+        // (which indicates a quoted phrase like "alice in wonderland" within a wordlist)
+        QStringList tempTerms = splitWordList(search, false);
+        for (const QString &term : tempTerms) {
+            if (term.contains(QRegularExpression(QStringLiteral("\\s")))) {
+                hasPhrase = true;
+                break;
+            }
+        }
+    }
+
+    if (hasPhrase) {
+        qCDebug(KIO_FILENAMESEARCH)
+            << "Multi-word phrase detected. Forcing internal search crawler to safely support cross-line matching without ripgrep memory overhead.";
+        srcs = SearchSrc::Internal;
+    }
+
     // Qt regex has different expectations compared to rg
     // so they need to be handled differently.
     QStringList termList;
@@ -665,7 +686,11 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // Content pipeline uses --null on rg --files-with-matches so that xargs -0 can consume
         // the file paths safely.
 
-        QString rgCommonFlags = QStringLiteral("-U --no-messages --follow --glob-case-insensitive --threads=2");
+        // Flag -U is omitted on purpose since on ripgrep 15.2.0 and below, searching for a phrase
+        // that contains regex such as "alice\sin\swonderland" will result in gigabytes of RAM
+        // usage by the rg process. Memory usage scales with number of searched files.
+
+        QString rgCommonFlags = QStringLiteral("--no-messages --follow --threads=2 --glob-case-insensitive");
         QString rgPipeFlags = QStringLiteral("--null --line-buffered %1").arg(rgCommonFlags);
 
         // Must be the same name as defined in kio-filenamesearch-grep
@@ -741,8 +766,6 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         for (auto &term : rgTermList) {
             // Escape special regex symbols for rg engine first
             if (syntax != SearchSyntax::Regex) {
-                // Also convert escaped spaces into flexible whitespace (\s+) so multi-word phrases
-                // can match across spaces and line breaks.
                 term = escapePhrase(term);
             }
 
