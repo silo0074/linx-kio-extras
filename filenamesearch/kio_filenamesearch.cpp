@@ -270,7 +270,9 @@ static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, in
 
         QHashIterator<QRegularExpression, int> regex(regexHash);
         QTextStream in(&file);
-        QString line;
+        QString window;
+        const int maxLines = 5; // Adjust based on how many lines a phrase might span
+        int currentLines = 0;
         bool matchedEverything = false;
         bool matchedAny = false;
 
@@ -281,15 +283,28 @@ static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, in
         //  encodings.
 
         while (!in.atEnd()) {
-            const QString line2 = in.readLine();
-            line.append(line2);
+            const QString line = in.readLine();
+            window.append(line);
+            window.append(QLatin1Char('\n'));
+            currentLines++;
+
+            // If we exceed our line limit, trim the oldest line from the front
+            if (currentLines > maxLines) {
+                int firstNewline = window.indexOf(QLatin1Char('\n'));
+                if (firstNewline != -1) {
+                    window.remove(0, firstNewline + 1);
+                    currentLines--;
+                }
+            }
+
+            // Test regex against 'window'
             regex.toFront();
             matchedEverything = true;
 
             while (regex.hasNext()) {
                 regex.next();
                 if (regexHash.value(regex.key()) == 0) {
-                    if (regex.key().match(line).hasMatch()) {
+                    if (regex.key().match(window).hasMatch()) {
                         regexHash[regex.key()]++;
                         matchedAny = true;
                     } else {
@@ -299,17 +314,12 @@ static bool contentContainsPattern(const QUrl &url, QHash<QRegularExpression, in
             }
 
             // OR mode and at least one word was found.
-            if (isOrMode && matchedAny) {
+            if (isOrMode && matchedAny)
                 return true;
-            }
 
             // AND mode and all words have been found.
-            if (!isOrMode && matchedEverything) {
+            if (!isOrMode && matchedEverything)
                 return true;
-            }
-
-            line = line2;
-            line.append(QLatin1Char('\n'));
         }
 
         return isOrMode ? matchedAny : matchedEverything; // In AND mode, check if all regexes were hit across all lines
