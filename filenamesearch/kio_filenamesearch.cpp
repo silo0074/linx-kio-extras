@@ -711,25 +711,23 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         char sep = '\0';
 
         // Excluded file extensions. Should be used during content search.
-        QStringList excludeExtensions = {
-            QStringLiteral("*.mp3"),
-            QStringLiteral("*.flac"),
-            QStringLiteral("*.wav"),
-            QStringLiteral("*.aac"),
-            QStringLiteral("*.ogg"),
-            QStringLiteral("*.m4a"),
-            QStringLiteral("*.mp4"),
-            QStringLiteral("*.mkv"),
-            QStringLiteral("*.avi"),
-            QStringLiteral("*.mov"),
-            QStringLiteral("*.webm"),
-            QStringLiteral("*.flv"),
-            QStringLiteral("*.jpg"),
-            QStringLiteral("*.jpeg"),
-            QStringLiteral("*.png"),
-            QStringLiteral("*.gif"),
-            QStringLiteral("*.webp"),
-        };
+        QStringList excludeExtensions = {QStringLiteral("aac"),
+                                         QStringLiteral("avi"),
+                                         QStringLiteral("flac"),
+                                         QStringLiteral("mp3"),
+                                         QStringLiteral("mp4"),
+                                         QStringLiteral("mkv"),
+                                         QStringLiteral("mov"),
+                                         QStringLiteral("m4a"),
+                                         QStringLiteral("ogg"),
+                                         QStringLiteral("wav"),
+                                         QStringLiteral("webm"),
+                                         QStringLiteral("flv"),
+                                         QStringLiteral("jpg"),
+                                         QStringLiteral("jpeg"),
+                                         QStringLiteral("png"),
+                                         QStringLiteral("gif"),
+                                         QStringLiteral("webp")};
 
         // Excluded files or folders. Should be used during filename and content search.
         // 'dosdevices', 'drive_c' excludes wine devices when hidden files are included.
@@ -913,9 +911,8 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
             // Since a content search is normally done in a text format,
             // exclude most used media file extensions to speed up the search since
             // rg will not properly detect them. Use 'rg --files' to check what rg will search in.
-            for (const QString &ext : excludeExtensions) {
-                rgExcludeContentSearch += QStringLiteral(" -g '!%1'").arg(ext);
-            }
+            rgExcludeContentSearch = QStringLiteral(" -g '!*.{%1}'").arg(excludeExtensions.join(QLatin1Char(',')));
+
             // Also add exclusions used in a filename search.
             rgExcludeContentSearch += rgExcludeFilenameSearch;
 
@@ -1224,7 +1221,6 @@ KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &
         }
 
         output.append(process.readAllStandardOutput());
-        // qCDebug(KIO_FILENAMESEARCH) << "STDOUT:" << output;
         int begin = 0;
 
         while (begin < output.size()) {
