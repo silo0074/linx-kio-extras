@@ -88,6 +88,12 @@
  * Query "matchMode" sets the match mode AND or OR. If omitted the match mode is AND.
  * Systax must be specified as 'syntax=wordlist' for OR mode to work since 'regex'
  * will tread the words as a single string literal.
+ *
+ * ?ds=[arch,docs,media]
+ *
+ * The "ds" query item specifies categories for deep search (archives, documents, and multimedia)
+ * separated by commas (e.g., "ds=arch,docs"). This enables deep content searching inside
+ * files such as archives, documents, or multimedia files using tools like ripgrep-all (rga).
  */
 
 namespace FileNameSearch

@@ -52,52 +52,66 @@ case $1 in
         # Instead of treating them as unsearchable binaries, it routes them through adapters 
         # like poppler for PDFs, ffmpeg for media files, or zip extractors using rga-preproc 
         # to convert their contents into plain text on the fly.
-        if rg --version 2>/dev/null | grep -q 'ripgrep'; then
-            export SEARCH_BIN="rg"
-        elif rga --version 2>/dev/null | grep -q 'ripgrep-all'; then
-            export SEARCH_BIN="rga"
-        else
-            exit 127
-        fi
-
-        if [ "$3" = "--content-pipeline" ]; then
-            # Run the pipeline in its own new process group (-m enables job control).
-            # Try to enable job control, but don't let it crash or fail the script 
-            # if running in a non-interactive background worker (like KIO in a VM).
-            # IMPORTANT: job control using 'set -m' is not supported by all distros.
-
-            cleanup() {
-                if [ -n "$CHILD_PID" ]; then
-                    # Recursively find and kill all descendants from the bottom up.
-                    # This ensures leaf processes (rg, find, awk, xargs) are terminated 
-                    # before their parent shells, preventing any process leakage or reparenting.
-                    kill_tree() {
-                        for child in $(pgrep -P "$1" 2>/dev/null); do
-                            kill_tree "$child"
-                        done
-                        kill -9 "$1" 2>/dev/null
-                    }
-                    kill_tree "$CHILD_PID"
+        # If --deep-search option is passed in $3, require rga specifically.
+        case "$3" in
+            *"--deep-search"*)
+                if rga --version 2>/dev/null | grep -q 'ripgrep-all'; then
+                    export SEARCH_BIN="rga"
+                else
+                    echo "rga (ripgrep-all) is required for deep search but not installed." 1>&2
+                    exit 127
                 fi
-                exit 0
-            }
+                ;;
+            *)
+                if rg --version 2>/dev/null | grep -q 'ripgrep'; then
+                    export SEARCH_BIN="rg"
+                elif rga --version 2>/dev/null | grep -q 'ripgrep-all'; then
+                    export SEARCH_BIN="rga"
+                else
+                    exit 127
+                fi
+                ;;
+        esac
 
-            # Trap TERM, INT, and EXIT to guarantee cleanup runs on cancellation.
-            # Register trap BEFORE spawning the process.
-            trap cleanup TERM INT EXIT
+        # Check if $3 contains --content-pipeline anywhere in the string
+        case "$3" in
+            *"--content-pipeline"*)
+                # IMPORTANT: job control using 'set -m' is not supported by all distros
+                # so will not be used here.
 
-            # Without the &, sh -c "$2" runs synchronously. The $!variable in shell scripting always holds 
-            # the PID of the last backgrounded job. If sh -c runs synchronously, $! will capture the PID 
-            # of whatever random background task ran before it, leaving CHILD_PID completely wrong or empty. 
-            # Adding the & backgrounding ensures $! correctly captures the exact PID of that shell 
-            # execution block so the cleanup() trap can target and kill it.
-            sh -c "$2" &
-            CHILD_PID=$!
+                cleanup() {
+                    if [ -n "$CHILD_PID" ]; then
+                        # Recursively find and kill all descendants from the bottom up.
+                        # This ensures leaf processes (rg, find, awk, xargs) are terminated 
+                        # before their parent shells, preventing any process leakage or reparenting.
+                        kill_tree() {
+                            for child in $(pgrep -P "$1" 2>/dev/null); do
+                                kill_tree "$child"
+                            done
+                            kill -9 "$1" 2>/dev/null
+                        }
+                        kill_tree "$CHILD_PID"
+                    fi
+                    exit 0
+                }
 
-            wait $CHILD_PID
-            EXIT_CODE=$?
-            exit $EXIT_CODE
-        fi
+                # Trap TERM, INT, and EXIT to guarantee cleanup runs on cancellation.
+                # Register trap BEFORE spawning the process.
+                trap cleanup TERM INT EXIT
+
+                # Without the &, sh -c "$2" runs synchronously. The $!variable in shell scripting always holds 
+                # the PID of the last backgrounded job. If sh -c runs synchronously, $! will capture the PID 
+                # of whatever random background task ran before it, leaving CHILD_PID completely wrong or empty. 
+                # Adding the & backgrounding ensures $! correctly captures the exact PID of that shell 
+                # execution block so the cleanup() trap can target and kill it.
+                sh -c "$2" &
+                CHILD_PID=$!
+
+                wait $CHILD_PID
+                EXIT_CODE=$?
+                exit $EXIT_CODE
+                ;;
+        esac
 
         # Otherwise, standard single-pass search fallback...
         # These options are required for the search to work.

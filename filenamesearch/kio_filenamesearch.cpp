@@ -560,6 +560,12 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
     const QString optionHidden = urlQuery.queryItemValue(QStringLiteral("includeHidden"));
     const QString optionSyntax = urlQuery.queryItemValue(QStringLiteral("syntax"));
     const QString optionSrc = urlQuery.queryItemValue(QStringLiteral("src"));
+    const QString optionDs = urlQuery.queryItemValue(QStringLiteral("ds")); // Extract deep search query parameter
+
+    const bool deepSearchArchives = optionDs.contains(QStringLiteral("arch"));
+    const bool deepSearchDocuments = optionDs.contains(QStringLiteral("docs"));
+    const bool deepSearchMultimedia = optionDs.contains(QStringLiteral("media"));
+    const bool useDeepSearch = deepSearchArchives || deepSearchDocuments || deepSearchMultimedia;
 
     SearchSrcs srcs = parseSearchSrc(optionSrc, SearchSrc::ExternalThenInternal);
     SearchOptions options = parseSearchOptions(optionContent, optionHidden, SearchOption::SearchFileName);
@@ -711,23 +717,49 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         char sep = '\0';
 
         // Excluded file extensions. Should be used during content search.
-        QStringList excludeExtensions = {QStringLiteral("aac"),
-                                         QStringLiteral("avi"),
-                                         QStringLiteral("flac"),
-                                         QStringLiteral("mp3"),
-                                         QStringLiteral("mp4"),
-                                         QStringLiteral("mkv"),
-                                         QStringLiteral("mov"),
-                                         QStringLiteral("m4a"),
-                                         QStringLiteral("ogg"),
-                                         QStringLiteral("wav"),
-                                         QStringLiteral("webm"),
-                                         QStringLiteral("flv"),
-                                         QStringLiteral("jpg"),
-                                         QStringLiteral("jpeg"),
-                                         QStringLiteral("png"),
-                                         QStringLiteral("gif"),
-                                         QStringLiteral("webp")};
+        QStringList excludeExtensions;
+
+        // If Deep Search is enabled for specific categories, remove those extensions from exclusion:
+        if (!deepSearchMultimedia) {
+            excludeExtensions.append({QStringLiteral("aac"),
+                                      QStringLiteral("avi"),
+                                      QStringLiteral("flac"),
+                                      QStringLiteral("mp3"),
+                                      QStringLiteral("mp4"),
+                                      QStringLiteral("mkv"),
+                                      QStringLiteral("mov"),
+                                      QStringLiteral("m4a"),
+                                      QStringLiteral("ogg"),
+                                      QStringLiteral("wav"),
+                                      QStringLiteral("webm"),
+                                      QStringLiteral("flv"),
+                                      QStringLiteral("jpg"),
+                                      QStringLiteral("jpeg"),
+                                      QStringLiteral("png"),
+                                      QStringLiteral("gif"),
+                                      QStringLiteral("webp")});
+        }
+
+        if (!deepSearchArchives) {
+            excludeExtensions.append({QStringLiteral("zip"),
+                                      QStringLiteral("tar"),
+                                      QStringLiteral("gz"),
+                                      QStringLiteral("bz2"),
+                                      QStringLiteral("xz"),
+                                      QStringLiteral("7z"),
+                                      QStringLiteral("rar")});
+        }
+
+        if (!deepSearchDocuments) {
+            excludeExtensions.append({QStringLiteral("pdf"),
+                                      QStringLiteral("epub"),
+                                      QStringLiteral("docx"),
+                                      QStringLiteral("xlsx"),
+                                      QStringLiteral("pptx"),
+                                      QStringLiteral("odt"),
+                                      QStringLiteral("sqlite"),
+                                      QStringLiteral("sqlite3")});
+        }
 
         // Excluded files or folders. Should be used during filename and content search.
         // 'dosdevices', 'drive_c' excludes wine devices when hidden files are included.
@@ -967,8 +999,11 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // Shell is not ideal since risks leaving rg running if user stops the search on a large folder,
         // but is needed to pipeline rg and xargs in order to support multiple AND search terms
         // or to search in filenames, and filenames and file contents.
-        rgOptions = QStringLiteral("--content-pipeline");
-        // qCDebug(KIO_FILENAMESEARCH) << "Final search pattern:" << rgPattern;
+        if (useDeepSearch) {
+            rgOptions = QStringLiteral("--content-pipeline --deep-search");
+        } else {
+            rgOptions = QStringLiteral("--content-pipeline");
+        }
 
         KIO::WorkerResult result = searchDirWithExternalTool(dirUrl, rgPattern, rgOptions, sep);
         if (result.error() == KIO::ERR_UNSUPPORTED_ACTION) {
