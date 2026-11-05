@@ -245,6 +245,15 @@ void FilenameSearchExternalTest::stringMatch_data()
 
     addRow("No Filename Match", QByteArray(""), QByteArrayLiteral("Cheshire"), {});
     addRow("Filename Match", QByteArray(""), QByteArrayLiteral("alice.txt"), {QByteArrayLiteral("alice.txt")});
+    addRow("Filename Word Match", QByteArray(""), QByteArrayLiteral("alice"), {QByteArrayLiteral("alice.txt")});
+    addRow("Filename Extension Match",
+           QByteArray(""),
+           QByteArrayLiteral(".txt"),
+           {QByteArrayLiteral("Rabbit.TXT"), QByteArrayLiteral("alice.txt"), QByteArrayLiteral("rabbit.txt"), QByteArrayLiteral("walrus.txt")});
+    addRow("Filename Leading Substring Match", QByteArray(""), QByteArrayLiteral("alic"), {QByteArrayLiteral("alice.txt")});
+    addRow("Filename Trailing Substring Match", QByteArray(""), QByteArrayLiteral("lice.txt"), {QByteArrayLiteral("alice.txt")});
+    addRow("Filename Substring Match", QByteArray(""), QByteArrayLiteral("lic"), {QByteArrayLiteral("alice.txt")});
+    addRow("Filename Case Insensitive Match", QByteArray(""), QByteArrayLiteral("rabbit"), {QByteArrayLiteral("Rabbit.TXT"), QByteArrayLiteral("rabbit.txt")});
 
     addRow("No Content Match", QByteArray("syntax=regex&checkContent=yes"), QByteArrayLiteral("Cheshire"), {});
     addRow("Content Word Match", QByteArray("syntax=regex&checkContent=yes"), QByteArrayLiteral("Wonderland"), {QByteArrayLiteral("alice.txt")});
@@ -257,6 +266,7 @@ void FilenameSearchExternalTest::stringMatch_data()
            {QByteArrayLiteral("Rabbit.TXT"), QByteArrayLiteral("rabbit.txt")});
 
     addRow("Content Word Apostrophe Match", QByteArray("syntax=regex&checkContent=yes"), QByteArrayLiteral("Alice's"), {QByteArrayLiteral("alice.txt")});
+    addRow("Content Word Escaped Apostrophe Match", QByteArray("checkContent=yes"), QByteArrayLiteral("Alice\'s"), {QByteArrayLiteral("alice.txt")});
 }
 
 void FilenameSearchExternalTest::stringMatch()
@@ -283,6 +293,8 @@ void FilenameSearchExternalTest::phraseMatch_data()
 
     //  Check explicit phrase syntax searches
 
+    addRow("Filename Phrase Query with Phrase Match", QByteArray("syntax=phrase"), QByteArrayLiteral("alice"), {QByteArrayLiteral("alice.txt")});
+    addRow("Filename Phrase Query with Regex Match", QByteArray("syntax=phrase"), QByteArrayLiteral("al.*ce"), {});
     addRow("Content Phrase Query with Phrase Match",
            QByteArray("syntax=phrase&checkContent=yes"),
            QByteArrayLiteral("Adventures in Wonderland"),
@@ -307,6 +319,12 @@ void FilenameSearchExternalTest::regexMatch_data()
 {
     addColumns();
 
+    addRow("Filename Regex Query with Regex Match", QByteArray("syntax=regex"), QByteArrayLiteral("al.*ce"), {QByteArrayLiteral("alice.txt")});
+    addRow("Content Regex Query with Regex Match",
+           QByteArray("syntax=regex&checkContent=yes"),
+           QByteArrayLiteral("Advent.* in Wond.*"),
+           {QByteArrayLiteral("alice.txt")});
+
     addRow("Content Start of String Match",
            QByteArrayLiteral("syntax=regex&checkContent=yes"),
            QByteArrayLiteral("^Walrus"),
@@ -317,6 +335,11 @@ void FilenameSearchExternalTest::regexMatch_data()
            QByteArrayLiteral("Carpenter$"),
            {QByteArrayLiteral("walrus.txt")});
     addRow("No Content End of String Match", QByteArrayLiteral("syntax=regex&checkContent=yes"), QByteArrayLiteral("Walrus$"), {});
+
+    addRow("Content Word Escaped Backslash Match",
+           QByteArray("syntax=regex&checkContent=yes"),
+           QByteArrayLiteral("Alice\\'s"),
+           {QByteArrayLiteral("alice.txt")});
 
     addRow("Content Invalid Regular Expression", QByteArrayLiteral("syntax=regex&checkContent=yes"), QByteArrayLiteral("+"), {});
     addRow("Content Escaped Regex Special Character",
@@ -335,7 +358,6 @@ void FilenameSearchExternalTest::regexMatch()
     const QString path = QFINDTESTDATA("data/stringMatch");
     QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), {});
 
-    QEXPECT_FAIL("Content Regex Query with Regex Match", "External Script cannot handle more than one term", Continue);
     QCOMPARE(results, expectedFiles);
 }
 
@@ -350,14 +372,52 @@ void FilenameSearchExternalTest::wordListMatch_data()
            QByteArray("syntax=wordlist&checkContent=yes"),
            QByteArrayLiteral("Wonderland Adventures"),
            {QByteArrayLiteral("alice.txt")});
+    addRow("Content Quoted Phrase Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("'Adventures in Wonderland'"),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("Content Underscore Separated Phrase Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("Adventures_in_Wonderland"),
+           {QByteArrayLiteral("alice.txt")});
     addRow("Content Quoted Multiline Phrase Match",
            QByteArray("syntax=wordList&checkContent=yes"),
            QByteArrayLiteral("'Wonderland Lewis'"),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("No Content Single Quoted Phrase Match", QByteArray("syntax=wordList&checkContent=yes"), QByteArrayLiteral("'Wonderland Adventures'"), {});
+    addRow("No Content Double Quoted Phrase Match", QByteArray("syntax=wordList&checkContent=yes"), QByteArrayLiteral("\"Wonderland Adventures\""), {});
+    addRow("No Content Underscore Separated Phrase Match", QByteArray("syntax=wordList&checkContent=yes"), QByteArrayLiteral("Wonderland_Adventures"), {});
+    addRow("Content Quoted Phrases Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("\"Adventures in Wonderland\" 'Lewis Carroll'"),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("Content Single Quoted Apostrophe Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("'Alice's Adventures'"),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("Content Double Quoted Apostrophe Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("\"Alice's Adventures\""),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("Content Underscore Separated Apostrophe Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("Alice's_Adventures"),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("Content Single Quoted Escaped Apostrophe Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("'Alice\\'s Adventures'"),
+           {QByteArrayLiteral("alice.txt")});
+    addRow("Content Double Quoted Escaped Apostrophe Match",
+           QByteArray("syntax=wordList&checkContent=yes"),
+           QByteArrayLiteral("\"Alice\\'s Adventures\""),
            {QByteArrayLiteral("alice.txt")});
     addRow("Content three words pipeline",
            QByteArray("syntax=wordList&checkContent=yes"),
            QByteArrayLiteral("Adventures in Wonderland"),
            {QByteArrayLiteral("alice.txt")});
+    addRow("Content Regex Special Character", QByteArrayLiteral("syntax=wordList&checkContent=yes"), QByteArrayLiteral("+"), {QByteArrayLiteral("walrus.txt")});
+    addRow("No Content Escaped Regex Special Character", QByteArrayLiteral("syntax=wordList&checkContent=yes"), QByteArrayLiteral("\\*"), {});
+    addRow("No Content Quoted Regex Special Character", QByteArrayLiteral("syntax=wordList&checkContent=yes"), QByteArrayLiteral("'*'"), {});
 }
 
 void FilenameSearchExternalTest::wordListMatch()
@@ -377,8 +437,18 @@ void FilenameSearchExternalTest::filenameContent_data()
 {
     addColumns();
 
+    addRow("Filename Match", QByteArrayLiteral(""), QByteArrayLiteral("alice1"), {QByteArrayLiteral("alice1.txt")});
+
     addRow("No Content Match", QByteArrayLiteral("syntax=regex&checkContent=yes"), QByteArrayLiteral("wonderland"), {});
-    addRow("Content Match", QByteArrayLiteral("syntax=regex&checkContent=yes"), QByteArrayLiteral("curiouser"), {QByteArrayLiteral("alice2.txt")});
+
+    addRow("Content Match", QByteArrayLiteral("checkContent=yes"), QByteArrayLiteral("curiouser"), {QByteArrayLiteral("alice2.txt")});
+
+    addRow("Filename and Content Match",
+           QByteArrayLiteral("checkContent=yes"),
+           QByteArrayLiteral("alice"),
+           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt")});
+
+    addRow("No Match Filename and Content", QByteArrayLiteral("checkContent=yes"), QByteArrayLiteral("alice1 beginning"), {});
 }
 
 void FilenameSearchExternalTest::filenameContent()
@@ -402,10 +472,15 @@ void FilenameSearchExternalTest::folderTree_data()
 {
     addColumns();
 
-    addRow("Content Match",
-           QByteArray("syntax=regex&checkContent=yes"),
-           QByteArrayLiteral("wonderland"),
+    addRow("Filename Match",
+           QByteArray(""),
+           QByteArrayLiteral("alice"),
            {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice1.txt.bak"), QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
+
+    addRow("Content Match",
+           QByteArray("checkContent=yes"),
+           QByteArrayLiteral("wonderland"),
+           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
 }
 
 void FilenameSearchExternalTest::folderTree()
@@ -427,10 +502,15 @@ void FilenameSearchExternalTest::folderTreeSymlinks_data()
 {
     addColumns();
 
-    addRow("Content Match",
-           QByteArray("syntax=regex&checkContent=yes"),
-           QByteArrayLiteral("wonderland"),
+    addRow("Filename Match",
+           QByteArray(""),
+           QByteArrayLiteral("alice"),
            {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice1.txt.bak"), QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
+
+    addRow("Content Match",
+           QByteArray("checkContent=yes"),
+           QByteArrayLiteral("wonderland"),
+           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
 }
 
 void FilenameSearchExternalTest::folderTreeSymlinks()
@@ -442,6 +522,7 @@ void FilenameSearchExternalTest::folderTreeSymlinks()
     const QString path = QFINDTESTDATA("data/folderTreeSymlinks/child");
     QByteArrayList results = doSearchQuery(buildSearchQuery(searchString, searchOptions, path), {});
 
+    QEXPECT_FAIL("Filename Match", "Should handle symlinked duplicates", Continue);
     QEXPECT_FAIL("Content Match", "Should handle symlinked duplicates", Continue);
     QCOMPARE(results, expectedFiles);
 }
@@ -449,8 +530,6 @@ void FilenameSearchExternalTest::folderTreeSymlinks()
 void FilenameSearchExternalTest::hiddenFilesAndFolders_data()
 {
     addColumns();
-
-    addRow("Content Match", QByteArray("syntax=regex&checkContent=yes"), QByteArrayLiteral("Wonderland"), {QByteArrayLiteral("alice1.txt")});
 
     addRow("Content Match - Hidden Files and Folders",
            QByteArray("syntax=regex&includeHidden=yes&checkContent=yes"),

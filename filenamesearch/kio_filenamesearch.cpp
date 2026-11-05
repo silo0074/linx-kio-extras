@@ -717,7 +717,7 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         char sep = '\0';
 
         // Excluded file extensions. Should be used during content search.
-        QStringList excludeExtensions;
+        QStringList excludeExtensions = {QStringLiteral("bak")};
 
         // If Deep Search is enabled for specific categories, remove those extensions from exclusion:
         if (!deepSearchMultimedia) {
