@@ -66,25 +66,37 @@ bool isInside(const QString &path, const QString &dir)
 
 QString escapePhrase(const QString &regex)
 {
-    QString escapedRegex = regex;
+    static const QString sepPlaceholder = QStringLiteral("@@KIOSEP@@");
+    QString normalized = regex;
 
-    escapedRegex.replace(QRegularExpression(QStringLiteral("(\\s|_)+")), QStringLiteral(" "));
-    escapedRegex = QRegularExpression::escape(escapedRegex);
-    escapedRegex.replace(QRegularExpression(QStringLiteral("\\\\ ")), QStringLiteral("\\s+"));
+    // [\\s_]+ means "one or more whitespace characters (\s) or underscores (_)".
+    // Replacing that with @@KIOSEP@@ temporarily hides spaces/underscores behind harmless letters and @ signs.
+    normalized.replace(QRegularExpression(QStringLiteral("[\\s_]+")), sepPlaceholder);
 
-    return escapedRegex;
+    QString escaped = QRegularExpression::escape(normalized);
+    // Replace escaped placeholder with a character class matching whitespace or underscore
+    escaped.replace(QRegularExpression::escape(sepPlaceholder), QStringLiteral("[\\s_]+"));
+
+    return escaped;
 }
 
 QString escapeAwkRegex(const QString &pattern)
 {
-    QString escaped = pattern;
+    QString working = pattern;
+    static const QString awkSepPlaceholder = QStringLiteral("@@AWKSEP@@");
+
+    working.replace(QRegularExpression(QStringLiteral("[\\s_]+")), awkSepPlaceholder);
+
     // Escape standard awk/egrep regex special characters.
     // Note: We avoid escaping single quotes (') so the shell wrapper can safely handle apostrophes.
     static const QString specialChars = QStringLiteral(R"(\.[]{}()*+?^$|/)");
     for (int i = 0; i < specialChars.length(); ++i) {
-        escaped.replace(specialChars.at(i), QStringLiteral("\\") + specialChars.at(i));
+        working.replace(specialChars.at(i), QStringLiteral("\\") + specialChars.at(i));
     }
-    return escaped;
+
+    working.replace(awkSepPlaceholder, QStringLiteral("[[:space:]_]+"));
+
+    return working;
 }
 }
 
@@ -484,9 +496,6 @@ QStringList FileNameSearchProtocol::splitWordList(const QString pattern, bool es
             QString processedTerm = term;
             if (escape) {
                 processedTerm = escapePhrase(processedTerm);
-            } else {
-                // For rg, skip QRegularExpression::escape, but optionally normalize spaces/underscores.
-                processedTerm.replace(QRegularExpression(QStringLiteral("(\\s|_)+")), QStringLiteral(" "));
             }
             wordList.append(processedTerm);
             splitTerm = QString();
@@ -608,7 +617,7 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
     // Detect if the query contains a multi-word phrase
     // -----------------------------------------------------------------
     bool hasPhrase = (syntax == SearchSyntax::Phrase);
-    if (syntax == SearchSyntax::WordList) {
+    if (syntax == SearchSyntax::WordList && options.testFlag(SearchOption::SearchContent)) {
         // Test split terms without escaping to see if any token contains whitespace
         // (which indicates a quoted phrase like "alice in wonderland" within a wordlist)
         QStringList tempTerms = splitWordList(search, false);
@@ -639,12 +648,6 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         rgTermList = {search};
         break;
     case SearchSyntax::Phrase:
-        // This line normalizes any sequence of whitespace characters or underscores ((\s|_)+)
-        // down into a single standard space. It ensures search phrase matches files consistently,
-        // regardless of whether the user typed extra spaces or used underscores in their query.
-        rawPhrase.replace(QRegularExpression(QStringLiteral("(\\s|_)+")), QStringLiteral(" "));
-        rgTermList = {rawPhrase};
-
         search = escapePhrase(search);
         termList = {search};
         break;
@@ -895,7 +898,7 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
                 QString expr;
                 if (matchWord) {
                     // Equivalent to \bword\b
-                    expr = QStringLiteral("(^|[^[:alnum:]_])%1([^[:alnum:]_]|$)").arg(cleanTerm);
+                    expr = QStringLiteral("(^|[^[:alnum:]_])(%1)([^[:alnum:]_]|$)").arg(cleanTerm);
                 } else {
                     expr = cleanTerm;
                 }
@@ -1241,7 +1244,8 @@ KIO::WorkerResult FileNameSearchProtocol::searchDirWithExternalTool(const QUrl &
             // Send SIGTERM so the shell script's trap catches it and cleans up its children
             process.terminate();
 
-            // Give it up to 500ms to exit gracefully via trap
+            // IMPORTANT: The 500ms grace period ensures the helper script has enough time
+            // to execute its cleanup trap cleanly.
             if (!process.waitForFinished(500)) {
                 // If it still hasn't exited, force-kill as a last resort
                 process.kill();

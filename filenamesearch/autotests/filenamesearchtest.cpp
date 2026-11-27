@@ -435,6 +435,11 @@ void FilenameSearchTest::filenameContent_data()
 
     addRow("Filename Match", QByteArrayLiteral(""), QByteArrayLiteral("alice1"), {QByteArrayLiteral("alice1.txt")});
 
+    addRow("Filename Match Underscore",
+           QByteArrayLiteral(""),
+           QByteArrayLiteral("my_tutorial"),
+           {QByteArrayLiteral("my tutorial.txt"), QByteArrayLiteral("my_tutorial.txt")});
+
     addRow("Content Match", QByteArrayLiteral("checkContent=yes"), QByteArrayLiteral("curiouser"), {QByteArrayLiteral("alice2.txt")});
 
     addRow("Filename and Content Match",

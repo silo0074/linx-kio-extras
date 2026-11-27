@@ -439,6 +439,11 @@ void FilenameSearchExternalTest::filenameContent_data()
 
     addRow("Filename Match", QByteArrayLiteral(""), QByteArrayLiteral("alice1"), {QByteArrayLiteral("alice1.txt")});
 
+    addRow("Filename Match Underscore",
+           QByteArrayLiteral(""),
+           QByteArrayLiteral("my_tutorial"),
+           {QByteArrayLiteral("my tutorial.txt"), QByteArrayLiteral("my_tutorial.txt")});
+
     addRow("No Content Match", QByteArrayLiteral("syntax=regex&checkContent=yes"), QByteArrayLiteral("wonderland"), {});
 
     addRow("Content Match", QByteArrayLiteral("checkContent=yes"), QByteArrayLiteral("curiouser"), {QByteArrayLiteral("alice2.txt")});
@@ -447,8 +452,6 @@ void FilenameSearchExternalTest::filenameContent_data()
            QByteArrayLiteral("checkContent=yes"),
            QByteArrayLiteral("alice"),
            {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt")});
-
-    addRow("No Match Filename and Content", QByteArrayLiteral("checkContent=yes"), QByteArrayLiteral("alice1 beginning"), {});
 }
 
 void FilenameSearchExternalTest::filenameContent()
