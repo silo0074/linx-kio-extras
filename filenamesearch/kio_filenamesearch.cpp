@@ -523,6 +523,11 @@ QStringList FileNameSearchProtocol::splitWordList(const QString pattern, bool es
             }
         } else if (c == QLatin1Char('"') && !inSingleQuotes) {
             if (inDoubleQuotes) {
+                // When double quotes are used, treat - (minus) as literal
+                // and not a token for term negation. Escape it so find knows is not a negation.
+                if (!escape && splitTerm.startsWith(QLatin1Char('-'))) {
+                    splitTerm.prepend(QChar(0xE000));
+                }
                 addTerm(splitTerm);
             }
             inDoubleQuotes = !inDoubleQuotes;
@@ -807,6 +812,12 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // In ripgrep's default regex mode (-e), any special symbol that is escaped with a
         // backslash (e.g., \@, \^, \$) is treated strictly as a literal character.
         for (auto &term : rgTermList) {
+            // splitWordList() prefixes a leading '-' inside double quotes with QChar(0xE000)
+            // so findTermList doesn't treat it as a negated term; strip that marker here.
+            if (term.startsWith(QChar(0xE000))) {
+                term.remove(0, 1);
+            }
+
             // Escape special regex symbols for rg engine first
             if (syntax != SearchSyntax::Regex) {
                 term = escapePhrase(term);
@@ -886,13 +897,32 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         const bool matchWord = options.testFlag(SearchOption::MatchWord);
         QString awkCond;
 
+        auto parseFindTerm = [&caseSensitive](const QString &term) -> std::pair<bool, QString> {
+            bool negated = false;
+            QString cleanTerm = term;
+
+            if (cleanTerm.startsWith(QLatin1Char('-')) && cleanTerm.length() > 1) {
+                negated = true;
+                cleanTerm.remove(0, 1);
+            } else if (cleanTerm.startsWith(QChar(0xE000))) {
+                cleanTerm.remove(0, 1);
+            }
+
+            if (!caseSensitive) {
+                cleanTerm = cleanTerm.toLower();
+            }
+
+            return {negated, cleanTerm};
+        };
+
+        const QString target = !caseSensitive ? QStringLiteral("tolower(filename)") : QStringLiteral("filename");
+
         if (isModeAND) {
             QStringList conditions;
             for (const QString &term : findTermList) {
-                QString cleanTerm = term;
-
-                if (!caseSensitive) {
-                    cleanTerm = cleanTerm.toLower();
+                const auto [negated, cleanTerm] = parseFindTerm(term);
+                if (cleanTerm.isEmpty()) {
+                    continue;
                 }
 
                 QString expr;
@@ -903,35 +933,44 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
                     expr = cleanTerm;
                 }
 
-                if (!caseSensitive) {
-                    conditions.append(QStringLiteral("tolower(filename) ~ /%1/").arg(expr));
+                if (negated) {
+                    conditions.append(QStringLiteral("!(%1 ~ /%2/)").arg(target, expr));
                 } else {
-                    conditions.append(QStringLiteral("filename ~ /%1/").arg(expr));
+                    conditions.append(QStringLiteral("%1 ~ /%2/").arg(target, expr));
                 }
             }
             awkCond = conditions.join(QStringLiteral(" && "));
         } else {
-            QStringList processedTerms;
+            QStringList positiveTerms;
+            QStringList negatedConditions;
+
             for (const QString &term : findTermList) {
-                QString cleanTerm = term;
-
-                if (!caseSensitive) {
-                    cleanTerm = cleanTerm.toLower();
+                const auto [negated, cleanTerm] = parseFindTerm(term);
+                if (cleanTerm.isEmpty()) {
+                    continue;
                 }
 
-                if (matchWord) {
-                    processedTerms.append(QStringLiteral("(^|[^[:alnum:]_])%1([^[:alnum:]_]|$)").arg(cleanTerm));
+                QString expr = matchWord ? QStringLiteral("(^|[^[:alnum:]_])%1([^[:alnum:]_]|$)").arg(cleanTerm) : cleanTerm;
+
+                if (negated) {
+                    negatedConditions.append(QStringLiteral("!(%1 ~ /%2/)").arg(target, expr));
                 } else {
-                    processedTerms.append(cleanTerm);
+                    positiveTerms.append(expr);
                 }
             }
 
-            QString joinTerms = processedTerms.join(QStringLiteral("|"));
-            if (!caseSensitive) {
-                awkCond = QStringLiteral("tolower(filename) ~ /%1/").arg(joinTerms);
-            } else {
-                awkCond = QStringLiteral("filename ~ /%1/").arg(joinTerms);
+            QStringList parts;
+            if (!positiveTerms.isEmpty()) {
+                parts.append(QStringLiteral("(%1 ~ /%2/)").arg(target, positiveTerms.join(QLatin1Char('|'))));
             }
+            parts.append(negatedConditions);
+            awkCond = parts.join(QStringLiteral(" && "));
+        }
+
+        // Guard against an empty condition like when a user
+        // will slowly type a " which will trigger an error.
+        if (awkCond.isEmpty()) {
+            return KIO::WorkerResult::pass();
         }
 
         // Pipe 'find' output into awk using standard tolower() instead of IGNORECASE

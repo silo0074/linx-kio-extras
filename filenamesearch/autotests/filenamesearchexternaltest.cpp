@@ -367,9 +367,9 @@ void FilenameSearchExternalTest::wordListMatch_data()
 
     //  Check searches for collections of words work rather than exact phrases.
 
-    addRow("Content Soup Match", QByteArray("syntax=wordlist&checkContent=yes"), QByteArrayLiteral("Adventures Wonderland"), {QByteArrayLiteral("alice.txt")});
+    addRow("Content Soup Match", QByteArray("syntax=wordList&checkContent=yes"), QByteArrayLiteral("Adventures Wonderland"), {QByteArrayLiteral("alice.txt")});
     addRow("Content Random Soup Match",
-           QByteArray("syntax=wordlist&checkContent=yes"),
+           QByteArray("syntax=wordList&checkContent=yes"),
            QByteArrayLiteral("Wonderland Adventures"),
            {QByteArrayLiteral("alice.txt")});
     addRow("Content Quoted Phrase Match",
@@ -539,7 +539,7 @@ void FilenameSearchExternalTest::hiddenFilesAndFolders_data()
            QByteArrayLiteral("Wonderland"),
            {QByteArrayLiteral(".alice2.txt"), QByteArrayLiteral(".alice4.txt"), QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice3.txt")});
     addRow("File Match - Exclude Hidden Files and Folders",
-           QByteArray("syntax=wordlist&includeHidden=no"),
+           QByteArray("syntax=wordList&includeHidden=no"),
            QByteArrayLiteral("alice"),
            {QByteArrayLiteral("alice1.txt")});
 }
