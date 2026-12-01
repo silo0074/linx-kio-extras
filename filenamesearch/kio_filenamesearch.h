@@ -141,6 +141,12 @@ private:
         Regex,
     };
 
+    struct SearchTerm {
+        QString pattern;
+        bool negated = false;
+        bool negatedFolder = false;
+    };
+
     void listRootEntry();
     void searchDir(const QUrl &dirUrl,
                    const QString &searchRoot,
@@ -150,6 +156,7 @@ private:
                    std::queue<QUrl> &pendingDirs);
     bool match(const KIO::UDSEntry &entry, QHash<QRegularExpression, int> regexHash, const SearchOptions options);
 
+    QList<SearchTerm> parseSearchTerms(const QString &pattern, bool escape);
     QStringList splitWordList(const QString pattern, bool escape);
     QString escapeApostrophes(const QString pattern);
 

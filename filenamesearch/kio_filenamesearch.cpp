@@ -470,36 +470,37 @@ QString FileNameSearchProtocol::escapeApostrophes(const QString pattern)
 
 //  Split the search string on spaces into a list of terms, returning the terms
 //  as keys in a QHash. Used with the SearchSyntax=WordList option.
-
-QStringList FileNameSearchProtocol::splitWordList(const QString pattern, bool escape)
+//  Handle quoted phrases, accepting single or double quotes.
+//  Backslashed quotes are treated as normal characters.
+//  The handling of underscores mimics Baloo, where they are treated
+//  as word separators. A search for Adventures_in_Wonderland works as
+//  if it is a quoted phrase "Adventures in Wonderland".
+QList<FileNameSearchProtocol::SearchTerm> FileNameSearchProtocol::parseSearchTerms(const QString &pattern, bool escape)
 {
-    //  Handle quoted phrases, accepting single or double quotes.
-    //  Backslashed quotes are treated as normal characters.
-    //  Spaces are replaced by the regex "\s+" when within quoted phrases,
-    //  and as separators otherwise.
-
-    //  The handling of underscores mimics Baloo, where they are treated
-    //  as word separators. A search for Adventures_in_Wonderland works as
-    //  if it is a quoted phrase "Adventures in Wonderland".
-
-    QStringList wordList;
-    // Only escape apostrophes if we are building for the internal regex crawler
+    QList<SearchTerm> terms;
+    // Only escape apostrophes if we are building for the internal regex crawler.
     QString processedPattern = escape ? escapeApostrophes(pattern) : pattern;
 
     bool inSingleQuotes = false;
     bool inDoubleQuotes = false;
     bool escaped = false;
-    QString splitTerm = QString();
+    bool currentNegated = false;
+    bool currentNegatedFolder = false;
+    bool atTokenStart = true;
+    QString splitTerm;
 
-    auto addTerm = [&wordList, &splitTerm, escape](const QString term) {
-        if (!term.isEmpty()) {
-            QString processedTerm = term;
+    auto addTerm = [&terms, &splitTerm, &currentNegated, &currentNegatedFolder, &atTokenStart, escape]() {
+        if (!splitTerm.isEmpty()) {
+            QString processedTerm = splitTerm;
             if (escape) {
                 processedTerm = escapePhrase(processedTerm);
             }
-            wordList.append(processedTerm);
-            splitTerm = QString();
+            terms.append(SearchTerm{processedTerm, currentNegated, currentNegatedFolder});
         }
+        splitTerm.clear();
+        currentNegated = false;
+        currentNegatedFolder = false;
+        atTokenStart = true;
     };
 
     for (int i = 0; i < processedPattern.length(); ++i) {
@@ -507,43 +508,57 @@ QStringList FileNameSearchProtocol::splitWordList(const QString pattern, bool es
         if (escaped) {
             splitTerm.append(c);
             escaped = false;
+            atTokenStart = false;
         } else if (c == QLatin1Char('\\')) {
+            splitTerm.append(c);
             escaped = true;
-        } else if (c == QLatin1Char('\'') && !inDoubleQuotes) {
-            // Check if this is an apostrophe inside a word (e.g., "Alice's")
-            bool isApostrophe = (i > 0 && i + 1 < processedPattern.length() && !processedPattern.at(i - 1).isSpace() && !processedPattern.at(i + 1).isSpace());
+            atTokenStart = false;
+        } else if (c == QLatin1Char('-') && atTokenStart && !inSingleQuotes && !inDoubleQuotes && (i + 1 < processedPattern.length())
+                   && !processedPattern.at(i + 1).isSpace()) {
+            currentNegated = true;
+            atTokenStart = false;
 
+            if ((i + 2 < processedPattern.length() && !processedPattern.at(i + 2).isSpace()) && processedPattern.at(++i) == QLatin1Char('/')) {
+                currentNegatedFolder = true;
+                currentNegated = false;
+            };
+        } else if (c == QLatin1Char('\'') && !inDoubleQuotes) {
+            // Check if this is an apostrophe inside a word (e.g., "Alice's").
+            bool isApostrophe = (i > 0 && i + 1 < processedPattern.length() && !processedPattern.at(i - 1).isSpace() && !processedPattern.at(i + 1).isSpace());
             if (isApostrophe) {
                 splitTerm.append(c);
             } else {
                 if (inSingleQuotes) {
-                    addTerm(splitTerm);
+                    addTerm();
                 }
                 inSingleQuotes = !inSingleQuotes;
             }
+            atTokenStart = false;
         } else if (c == QLatin1Char('"') && !inSingleQuotes) {
             if (inDoubleQuotes) {
-                // When double quotes are used, treat - (minus) as literal
-                // and not a token for term negation. Escape it so find knows is not a negation.
-                if (!escape && splitTerm.startsWith(QLatin1Char('-'))) {
-                    splitTerm.prepend(QChar(0xE000));
-                }
-                addTerm(splitTerm);
+                addTerm();
             }
             inDoubleQuotes = !inDoubleQuotes;
+            atTokenStart = false;
         } else if (c.isSpace() && !inSingleQuotes && !inDoubleQuotes) {
-            if (!splitTerm.isEmpty()) {
-                addTerm(splitTerm);
-            }
+            addTerm();
         } else {
             splitTerm.append(c);
+            atTokenStart = false;
         }
     }
 
-    if (!splitTerm.isEmpty()) {
-        addTerm(splitTerm);
-    }
+    addTerm();
+    return terms;
+}
 
+QStringList FileNameSearchProtocol::splitWordList(const QString pattern, bool escape)
+{
+    QStringList wordList;
+    const auto parsed = parseSearchTerms(pattern, escape);
+    for (const auto &t : parsed) {
+        wordList.append(t.negated ? (QLatin1Char('-') + t.pattern) : t.pattern);
+    }
     return wordList;
 }
 
@@ -643,9 +658,12 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
     // Qt regex has different expectations compared to rg
     // so they need to be handled differently.
     QStringList termList;
+    QStringList negatedTermList;
     QStringList rgTermList;
+    QStringList rgNegatedTermList;
     QStringList findTermList; // used by 'find' utility
-    QString rawPhrase = search;
+    QStringList findNegatedTermList;
+    QStringList findNegatedFolderTermList;
 
     switch (syntax) {
     case SearchSyntax::Regex:
@@ -655,14 +673,35 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
     case SearchSyntax::Phrase:
         search = escapePhrase(search);
         termList = {search};
+        rgTermList = {search};
         break;
     case SearchSyntax::WordList:
-        termList = splitWordList(search, true); // Fully escaped for internal crawler
-        rgTermList = splitWordList(search, false); // Clean literals for rg and find
+        // Fully escaped for internal crawler
+        const auto parsedInternal = parseSearchTerms(search, true);
+        for (const auto &t : parsedInternal) {
+            if (t.negated) {
+                negatedTermList.append(t.pattern);
+            } else {
+                termList.append(t.pattern);
+            }
+        }
+
+        // Clean literals for rg and find
+        const auto parsedExternal = parseSearchTerms(search, false);
+        for (const auto &t : parsedExternal) {
+            if (t.negated) {
+                rgNegatedTermList.append(t.pattern);
+                findNegatedTermList.append(t.pattern);
+            } else if (t.negatedFolder) {
+                findNegatedFolderTermList.append(t.pattern);
+            } else {
+                rgTermList.append(t.pattern);
+                findTermList.append(t.pattern);
+            }
+        }
+
         break;
     }
-
-    findTermList = rgTermList;
 
     // Check the split up list of search terms or expressions to see whether they are valid
     // PCRE regex before executing long-running searches. If invalid, it returns an early error.
@@ -786,9 +825,34 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         QStringList findExclusionsList;
 
         // Build excluded files for rg and find which have different regex requirements.
+        // -name vs -path:
+        //      In find, -name checks just the final component (basename) of the entry,
+        //      whereas -path checks the entire relative path from . (such as ./a/b/folder).
+        //      Works identically at any depth: -type d -name 'webinar' -prune
+        //      matches ./webinar, ./sub/webinar, or ./a/b/webinar without needing */ prefixes.
         for (const QString &file : excludeFiles) {
             rgExcludeFilenameSearch += QStringLiteral(" -g '!**/%1/**'").arg(file);
-            findExclusionsList.append(QStringLiteral("-path '*/%1*' -prune").arg(file));
+            findExclusionsList.append(QStringLiteral("-type d -name '%1' -prune").arg(file));
+        }
+
+        // Filter excluded folders when -/ (minus/) is prepended to search token.
+        // When folder name has spaces they should be replaced by user with underscores.
+        const bool caseSensitive = options.testFlag(SearchOption::CaseSensitive);
+        const QString pathPred = caseSensitive ? QStringLiteral("-path") : QStringLiteral("-ipath");
+        const QString namePred = caseSensitive ? QStringLiteral("-name") : QStringLiteral("-iname");
+
+        for (const QString &rawFolder : findNegatedFolderTermList) {
+            QString folder = rawFolder;
+            folder.replace(QLatin1String("'"), QLatin1String("'\\''"));
+
+            if (folder.contains(QLatin1Char('/'))) {
+                // Multi-segment folder pattern (e.g. a/b)
+                const QString normalized = folder.startsWith(QLatin1String("./")) ? folder : QStringLiteral("*/%1").arg(folder);
+                findExclusionsList.append(QStringLiteral("-type d %1 '%2' -prune").arg(pathPred, normalized));
+            } else {
+                // Single folder name or glob (e.g. webinar, folder*)
+                findExclusionsList.append(QStringLiteral("-type d %1 '%2' -prune").arg(namePred, folder));
+            }
         }
 
         // Prune hidden files and/or folders based on search options
@@ -812,12 +876,6 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         // In ripgrep's default regex mode (-e), any special symbol that is escaped with a
         // backslash (e.g., \@, \^, \$) is treated strictly as a literal character.
         for (auto &term : rgTermList) {
-            // splitWordList() prefixes a leading '-' inside double quotes with QChar(0xE000)
-            // so findTermList doesn't treat it as a negated term; strip that marker here.
-            if (term.startsWith(QChar(0xE000))) {
-                term.remove(0, 1);
-            }
-
             // Escape special regex symbols for rg engine first
             if (syntax != SearchSyntax::Regex) {
                 term = escapePhrase(term);
@@ -893,77 +951,43 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
         QString findFlags = QStringLiteral("-L . -mindepth 1");
         QString filenamePipeline = QStringLiteral("find %1 \\( %2 \\) -o -print 2>/dev/null").arg(findFlags, findExclusions);
 
-        const bool caseSensitive = options.testFlag(SearchOption::CaseSensitive);
         const bool matchWord = options.testFlag(SearchOption::MatchWord);
+        const QString target = !caseSensitive ? QStringLiteral("tolower(filename)") : QStringLiteral("filename");
         QString awkCond;
 
-        auto parseFindTerm = [&caseSensitive](const QString &term) -> std::pair<bool, QString> {
-            bool negated = false;
-            QString cleanTerm = term;
-
-            if (cleanTerm.startsWith(QLatin1Char('-')) && cleanTerm.length() > 1) {
-                negated = true;
-                cleanTerm.remove(0, 1);
-            } else if (cleanTerm.startsWith(QChar(0xE000))) {
-                cleanTerm.remove(0, 1);
-            }
-
-            if (!caseSensitive) {
-                cleanTerm = cleanTerm.toLower();
-            }
-
-            return {negated, cleanTerm};
+        auto buildAwkExpr = [&caseSensitive, matchWord](const QString &term) -> QString {
+            const QString cleanTerm = !caseSensitive ? term.toLower() : term;
+            // Equivalent to \bword\b
+            return matchWord ? QStringLiteral("(^|[^[:alnum:]_])(%1)([^[:alnum:]_]|$)").arg(cleanTerm) : cleanTerm;
         };
 
-        const QString target = !caseSensitive ? QStringLiteral("tolower(filename)") : QStringLiteral("filename");
+        auto awkMatch = [&target](const QString &expr, bool negated) -> QString {
+            const QString cond = QStringLiteral("%1 ~ /%2/").arg(target, expr);
+            return negated ? QStringLiteral("!(%1)").arg(cond) : cond;
+        };
 
         if (isModeAND) {
             QStringList conditions;
             for (const QString &term : findTermList) {
-                const auto [negated, cleanTerm] = parseFindTerm(term);
-                if (cleanTerm.isEmpty()) {
-                    continue;
-                }
-
-                QString expr;
-                if (matchWord) {
-                    // Equivalent to \bword\b
-                    expr = QStringLiteral("(^|[^[:alnum:]_])(%1)([^[:alnum:]_]|$)").arg(cleanTerm);
-                } else {
-                    expr = cleanTerm;
-                }
-
-                if (negated) {
-                    conditions.append(QStringLiteral("!(%1 ~ /%2/)").arg(target, expr));
-                } else {
-                    conditions.append(QStringLiteral("%1 ~ /%2/").arg(target, expr));
-                }
+                conditions.append(awkMatch(buildAwkExpr(term), false));
+            }
+            for (const QString &term : findNegatedTermList) {
+                conditions.append(awkMatch(buildAwkExpr(term), true));
             }
             awkCond = conditions.join(QStringLiteral(" && "));
         } else {
-            QStringList positiveTerms;
-            QStringList negatedConditions;
+            QStringList positiveExprs;
+            QStringList parts;
 
             for (const QString &term : findTermList) {
-                const auto [negated, cleanTerm] = parseFindTerm(term);
-                if (cleanTerm.isEmpty()) {
-                    continue;
-                }
-
-                QString expr = matchWord ? QStringLiteral("(^|[^[:alnum:]_])%1([^[:alnum:]_]|$)").arg(cleanTerm) : cleanTerm;
-
-                if (negated) {
-                    negatedConditions.append(QStringLiteral("!(%1 ~ /%2/)").arg(target, expr));
-                } else {
-                    positiveTerms.append(expr);
-                }
+                positiveExprs.append(buildAwkExpr(term));
             }
-
-            QStringList parts;
-            if (!positiveTerms.isEmpty()) {
-                parts.append(QStringLiteral("(%1 ~ /%2/)").arg(target, positiveTerms.join(QLatin1Char('|'))));
+            if (!positiveExprs.isEmpty()) {
+                parts.append(awkMatch(positiveExprs.join(QLatin1Char('|')), false));
             }
-            parts.append(negatedConditions);
+            for (const QString &term : findNegatedTermList) {
+                parts.append(awkMatch(buildAwkExpr(term), true));
+            }
             awkCond = parts.join(QStringLiteral(" && "));
         }
 
