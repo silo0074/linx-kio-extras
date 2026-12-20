@@ -478,8 +478,7 @@ QString FileNameSearchProtocol::escapeApostrophes(const QString pattern)
 QList<FileNameSearchProtocol::SearchTerm> FileNameSearchProtocol::parseSearchTerms(const QString &pattern, bool escape)
 {
     QList<SearchTerm> terms;
-    // Only escape apostrophes if we are building for the internal regex crawler.
-    QString processedPattern = escape ? escapeApostrophes(pattern) : pattern;
+    QString processedPattern = pattern;
 
     bool inSingleQuotes = false;
     bool inDoubleQuotes = false;
@@ -510,7 +509,6 @@ QList<FileNameSearchProtocol::SearchTerm> FileNameSearchProtocol::parseSearchTer
             escaped = false;
             atTokenStart = false;
         } else if (c == QLatin1Char('\\')) {
-            splitTerm.append(c);
             escaped = true;
             atTokenStart = false;
         } else if (c == QLatin1Char('-') && atTokenStart && !inSingleQuotes && !inDoubleQuotes && (i + 1 < processedPattern.length())
@@ -518,9 +516,10 @@ QList<FileNameSearchProtocol::SearchTerm> FileNameSearchProtocol::parseSearchTer
             currentNegated = true;
             atTokenStart = false;
 
-            if ((i + 2 < processedPattern.length() && !processedPattern.at(i + 2).isSpace()) && processedPattern.at(++i) == QLatin1Char('/')) {
+            if ((i + 2 < processedPattern.length() && !processedPattern.at(i + 2).isSpace()) && processedPattern.at(i + 1) == QLatin1Char('/')) {
                 currentNegatedFolder = true;
                 currentNegated = false;
+                ++i;
             };
         } else if (c == QLatin1Char('\'') && !inDoubleQuotes) {
             // Check if this is an apostrophe inside a word (e.g., "Alice's").
@@ -669,11 +668,13 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
     case SearchSyntax::Regex:
         termList = {search};
         rgTermList = {search};
+        findTermList = {search};
         break;
     case SearchSyntax::Phrase:
         search = escapePhrase(search);
         termList = {search};
         rgTermList = {search};
+        findTermList = {search};
         break;
     case SearchSyntax::WordList:
         // Fully escaped for internal crawler
@@ -843,6 +844,8 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
 
         for (const QString &rawFolder : findNegatedFolderTermList) {
             QString folder = rawFolder;
+            // Convert underscore into a single-char glob wildcard for find (-name/-iname/-path/-ipath)
+            folder.replace(QRegularExpression(QStringLiteral("_")), QStringLiteral("?"));
             folder.replace(QLatin1String("'"), QLatin1String("'\\''"));
 
             if (folder.contains(QLatin1Char('/'))) {
@@ -852,6 +855,7 @@ KIO::WorkerResult FileNameSearchProtocol::listDir(const QUrl &url)
             } else {
                 // Single folder name or glob (e.g. webinar, folder*)
                 findExclusionsList.append(QStringLiteral("-type d %1 '%2' -prune").arg(namePred, folder));
+                rgExcludeFilenameSearch += QStringLiteral(" -g '!**/%1/**'").arg(folder);
             }
         }
 
@@ -1177,8 +1181,9 @@ void FileNameSearchProtocol::searchDir(const QUrl &dirUrl,
             // UDS_NAME is e.g. "foo/bar/somefile.txt"
             const QString leaf = path + item.name();
 
-            // Skip Wine dosdevices and virtual drive_c folders
-            if (leaf.contains(QLatin1String("/dosdevices/")) || leaf.contains(QLatin1String("/drive_c/"))) {
+            // Skip Wine dosdevices. Without this, all mounted drives will be searched
+            // if a Wine prefix maps to it. Searching for installed Wine apps still works.
+            if (leaf.contains(QLatin1String("/dosdevices/"))) {
                 continue;
             }
 
