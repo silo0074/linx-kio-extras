@@ -439,6 +439,14 @@ void FilenameSearchExternalTest::filenameContent_data()
 
     addRow("Filename Match", QByteArrayLiteral(""), QByteArrayLiteral("alice1"), {QByteArrayLiteral("alice1.txt")});
 
+    addRow("Filename Match Word Negation", QByteArrayLiteral(""), QByteArrayLiteral("alice -alice2 -alice3"), {QByteArrayLiteral("alice1.txt")});
+
+    // Negated folder contains a space so it must be replaced with an underscore by the user.
+    addRow("Filename Match Folder Negation",
+           QByteArrayLiteral(""),
+           QByteArrayLiteral("alice -/negated_folder"),
+           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt")});
+
     addRow("Filename Match Underscore",
            QByteArrayLiteral(""),
            QByteArrayLiteral("my_tutorial"),
@@ -451,7 +459,7 @@ void FilenameSearchExternalTest::filenameContent_data()
     addRow("Filename and Content Match",
            QByteArrayLiteral("checkContent=yes"),
            QByteArrayLiteral("alice"),
-           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt")});
+           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
 }
 
 void FilenameSearchExternalTest::filenameContent()

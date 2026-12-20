@@ -445,7 +445,7 @@ void FilenameSearchTest::filenameContent_data()
     addRow("Filename and Content Match",
            QByteArrayLiteral("checkContent=yes"),
            QByteArrayLiteral("alice"),
-           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt")});
+           {QByteArrayLiteral("alice1.txt"), QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
 }
 
 void FilenameSearchTest::filenameContent()
@@ -496,10 +496,7 @@ void FilenameSearchTest::folderTreeSymlinks_data()
 {
     addColumns();
 
-    addRow("Filename Match",
-           QByteArray(""),
-           QByteArrayLiteral("alice"),
-           {QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
+    addRow("Filename Match", QByteArray(""), QByteArrayLiteral("alice"), {QByteArrayLiteral("alice2.txt"), QByteArrayLiteral("alice3.txt")});
 
     addRow("Content Match",
            QByteArray("checkContent=yes"),
